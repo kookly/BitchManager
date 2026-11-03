@@ -105,3 +105,4 @@ xcodebuild -scheme BB -configuration Release build
 Have questions, suggestions, or want to share your custom profiles?
 - **Discord**: `@Kooklys`
 - **GitHub Issues**: [Open an issue or feature request](https://github.com/kookly/BitchManager/issues)
+- **Buy Me a Coffee**: Support development from the creator card in the app
