@@ -331,6 +331,81 @@ enum ModuleZone: String, CaseIterable, Codable {
     }
 }
 
+/// Holds the in-flight height of a module while its resize handle is being dragged.
+///
+/// Writing every drag tick straight into `BitchBoyEngine.moduleCustomHeights` invalidated the
+/// whole console (and changed the window fit-scale mid-drag, which made the drag jittery).
+/// This object is observed only by the dragged card's frame and its PX readout, so a drag
+/// re-renders just that card. The engine is updated once, when the drag ends.
+@MainActor
+@Observable
+final class ModuleLiveResizeState {
+    static let minHeight: CGFloat = 160
+    static let maxHeight: CGFloat = 650
+
+    private(set) var activeModule: StudioModuleID?
+    private(set) var height: CGFloat = 0
+    @ObservationIgnored private var startHeight: CGFloat = 0
+
+    /// Live height for `module`, or nil when it isn't the one being dragged.
+    /// Non-dragged cards only read `activeModule`, so they ignore per-tick height changes.
+    func liveHeight(for module: StudioModuleID) -> CGFloat? {
+        guard activeModule == module else { return nil }
+        return height
+    }
+
+    func update(_ module: StudioModuleID, committedHeight: CGFloat, dragOffset: CGFloat) {
+        if activeModule != module {
+            startHeight = committedHeight
+            height = committedHeight
+            activeModule = module
+        }
+        let newHeight = (startHeight + dragOffset)
+            .clamped(to: Self.minHeight...Self.maxHeight)
+            .rounded()
+        // Skip sub-pixel ticks so we don't invalidate the card for no visible change.
+        if newHeight != height {
+            height = newHeight
+        }
+    }
+
+    func end() {
+        activeModule = nil
+    }
+}
+
+private extension Comparable {
+    func clamped(to range: ClosedRange<Self>) -> Self {
+        min(max(self, range.lowerBound), range.upperBound)
+    }
+}
+
+/// Applies a module card's height, following the live drag height while it's being resized.
+struct LiveModuleHeightFrame<Content: View>: View {
+    let resize: ModuleLiveResizeState
+    let module: StudioModuleID
+    let committedHeight: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content.frame(height: resize.liveHeight(for: module) ?? committedHeight)
+    }
+}
+
+/// The "###PX" readout in a module's resize bar, kept live during a drag.
+struct LiveModuleHeightLabel: View {
+    let resize: ModuleLiveResizeState
+    let module: StudioModuleID
+    let committedHeight: CGFloat
+    let color: Color
+
+    var body: some View {
+        Text("\(Int(resize.liveHeight(for: module) ?? committedHeight))PX")
+            .font(.system(size: 12, weight: .medium).monospacedDigit())
+            .foregroundColor(color)
+    }
+}
+
 // ----------------------------------------------------------------------------
 // LOCAL NETWORK INTERFACES & TERMINAL TAB NAVIGATION
 // ----------------------------------------------------------------------------
@@ -684,6 +759,33 @@ extension Color {
     }
 }
 
+extension String {
+    /// Converts legacy ALL-CAPS identifiers (e.g. enum raw values) into Title Case for display,
+    /// preserving common protocol acronyms.
+    var displayTitle: String {
+        guard rangeOfCharacter(from: .lowercaseLetters) == nil else { return self }
+        let acronyms: Set<String> = ["MIDI", "CC", "OSC", "IP", "UDP", "DMX", "FPS", "LED", "MSC", "FX", "RX", "TX",
+                                     "CH", "ID", "HUD", "UI", "DAW", "RGB", "BPM", "EOS", "QWERTY", "VU", "EQ", "GO"]
+        let special: [String: String] = ["LEDS": "LEDs", "QLAB": "QLab", "ART-NET": "Art-Net", "SACN": "sACN",
+                                         "BITCHBOY": "BitchBoy", "8X4": "8×4", "1X8": "1×8", "3X3": "3×3", "2X4": "2×4"]
+        let small: Set<String> = ["OF", "AND", "TO", "IN", "ON", "FOR", "THE", "OR", "AT", "BY", "VIA", "WITH"]
+        let cleaned = replacingOccurrences(of: " // ", with: " · ")
+        var isFirst = true
+        return cleaned.split(separator: " ", omittingEmptySubsequences: false).map { sub -> String in
+            let word = String(sub)
+            defer { if !word.isEmpty { isFirst = false } }
+            if let mapped = special[word] { return mapped }
+            if acronyms.contains(word) || word.count <= 1 || word.rangeOfCharacter(from: .decimalDigits) != nil {
+                return word
+            }
+            if small.contains(word) && !isFirst { return word.lowercased() }
+            return word.split(separator: "-", omittingEmptySubsequences: false)
+                .map { acronyms.contains(String($0)) ? String($0) : $0.prefix(1) + $0.dropFirst().lowercased() }
+                .joined(separator: "-")
+        }.joined(separator: " ")
+    }
+}
+
 struct CustomChassisTheme: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var name: String
@@ -707,162 +809,133 @@ struct CustomChassisTheme: Identifiable, Codable, Equatable {
 
     static func defaultCustom() -> CustomChassisTheme {
         CustomChassisTheme(
-            name: "NEO TOKYO GLOW",
-            pcbHex: "#0D0A1C",
-            bezelStartHex: "#FF007F",
-            bezelEndHex: "#7928CA",
-            accentGlowHex: "#00F0FF",
-            outlineHex: "#FF007F",
-            headerTextHex: "#E0E7FF"
+            name: "Space Gray",
+            pcbHex: "#1C1C1E",
+            bezelStartHex: "#3A3A3C",
+            bezelEndHex: "#2C2C2E",
+            accentGlowHex: "#0A84FF",
+            outlineHex: "#3A3A3C",
+            headerTextHex: "#F2F2F7"
         )
     }
 
     static func starterThemes() -> [CustomChassisTheme] {
         [
+            defaultCustom(),
             CustomChassisTheme(
-                name: "NEO TOKYO GLOW",
-                pcbHex: "#0D0A1C",
-                bezelStartHex: "#FF007F",
-                bezelEndHex: "#7928CA",
-                accentGlowHex: "#00F0FF",
-                outlineHex: "#FF007F",
-                headerTextHex: "#E0E7FF"
+                name: "Silver",
+                pcbHex: "#232325",
+                bezelStartHex: "#48484A",
+                bezelEndHex: "#2C2C2E",
+                accentGlowHex: "#D1D1D6",
+                outlineHex: "#48484A",
+                headerTextHex: "#F2F2F7"
             ),
             CustomChassisTheme(
-                name: "ACID LIME OVERDRIVE",
-                pcbHex: "#08140B",
-                bezelStartHex: "#39FF14",
-                bezelEndHex: "#0A4A1C",
-                accentGlowHex: "#39FF14",
-                outlineHex: "#CCFF00",
-                headerTextHex: "#E5FFD0"
+                name: "Midnight",
+                pcbHex: "#15171C",
+                bezelStartHex: "#2C3038",
+                bezelEndHex: "#1E2128",
+                accentGlowHex: "#5E5CE6",
+                outlineHex: "#2C3038",
+                headerTextHex: "#E5E5EA"
             ),
             CustomChassisTheme(
-                name: "CYBER INFERNO",
-                pcbHex: "#1A0505",
-                bezelStartHex: "#FF3300",
-                bezelEndHex: "#8B0000",
-                accentGlowHex: "#FF4500",
-                outlineHex: "#FF9900",
-                headerTextHex: "#FFE4B5"
-            ),
-            CustomChassisTheme(
-                name: "DEEP VOID ICE",
-                pcbHex: "#040914",
-                bezelStartHex: "#00D2FF",
-                bezelEndHex: "#003366",
-                accentGlowHex: "#38E8FF",
-                outlineHex: "#0088FF",
-                headerTextHex: "#D8F3FF"
+                name: "Starlight",
+                pcbHex: "#1D1B19",
+                bezelStartHex: "#3B3733",
+                bezelEndHex: "#2A2724",
+                accentGlowHex: "#E0B87A",
+                outlineHex: "#3B3733",
+                headerTextHex: "#F5F0E8"
             )
         ]
     }
 }
 
 enum ChassisTheme: String, CaseIterable, Identifiable {
-    case petrolTeal = "PETROL TEAL"
-    case retroMatrix = "RETRO MATRIX"
-    case neonCyber = "NEON CYBER"
-    case royalGold = "ROYAL GOLD"
-    case stealthBlack = "STEALTH NOIR"
-    case prismRainbow = "PRISM RAINBOW 🌈"
-    case customUser = "CUSTOM THEME"
+    case petrolTeal = "Graphite"
+    case retroMatrix = "Sage"
+    case neonCyber = "Indigo"
+    case royalGold = "Sierra"
+    case stealthBlack = "Mono"
+    case prismRainbow = "Pacific"
+    case customUser = "Custom"
 
     var id: String { rawValue }
 
-    var isRainbow: Bool {
-        self == .prismRainbow
+    /// Maps theme names saved by earlier versions onto the current palette set.
+    init?(storedName: String) {
+        if let theme = ChassisTheme(rawValue: storedName) {
+            self = theme
+            return
+        }
+        switch storedName {
+        case "PETROL TEAL": self = .petrolTeal
+        case "RETRO MATRIX": self = .retroMatrix
+        case "NEON CYBER": self = .neonCyber
+        case "ROYAL GOLD": self = .royalGold
+        case "STEALTH NOIR": self = .stealthBlack
+        case "PRISM RAINBOW 🌈": self = .prismRainbow
+        case "CUSTOM THEME": self = .customUser
+        default: return nil
+        }
     }
+
+    /// Retained for API compatibility; no built-in theme uses a multi-color chassis.
+    var isRainbow: Bool { false }
 
     var rainbowGradient: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color(red: 1.00, green: 0.22, blue: 0.35),
-                Color(red: 1.00, green: 0.55, blue: 0.10),
-                Color(red: 1.00, green: 0.88, blue: 0.15),
-                Color(red: 0.20, green: 0.95, blue: 0.40),
-                Color(red: 0.10, green: 0.85, blue: 1.00),
-                Color(red: 0.45, green: 0.35, blue: 1.00),
-                Color(red: 0.90, green: 0.25, blue: 0.95),
-                Color(red: 1.00, green: 0.22, blue: 0.35)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+        LinearGradient(colors: outerBezelColors, startPoint: .top, endPoint: .bottom)
     }
 
+    /// Window / chassis surface.
     var pcbBackground: Color {
         switch self {
-        case .petrolTeal: return Color(red: 0.04, green: 0.24, blue: 0.21)
-        case .retroMatrix: return Color(red: 0.02, green: 0.16, blue: 0.08)
-        case .neonCyber: return Color(red: 0.08, green: 0.02, blue: 0.18)
-        case .royalGold: return Color(red: 0.18, green: 0.12, blue: 0.04)
-        case .stealthBlack: return Color(red: 0.06, green: 0.06, blue: 0.07)
-        case .prismRainbow: return Color(red: 0.06, green: 0.03, blue: 0.12)
+        case .petrolTeal: return Color(white: 0.105)
+        case .retroMatrix: return Color(red: 0.098, green: 0.110, blue: 0.104)
+        case .neonCyber: return Color(red: 0.098, green: 0.100, blue: 0.122)
+        case .royalGold: return Color(red: 0.114, green: 0.106, blue: 0.100)
+        case .stealthBlack: return Color(white: 0.075)
+        case .prismRainbow: return Color(red: 0.094, green: 0.110, blue: 0.122)
         case .customUser: return BitchBoyEngine.activeCustomThemeStatic.pcbBackground
         }
     }
 
+    /// Hairline used around the chassis edge.
     var outerBezelColors: [Color] {
         switch self {
-        case .petrolTeal:
-            return [Color(white: 0.94), Color(white: 0.75), Color(white: 0.55)]
-        case .retroMatrix:
-            return [Color(red: 0.15, green: 0.55, blue: 0.25), Color(red: 0.08, green: 0.30, blue: 0.12)]
-        case .neonCyber:
-            return [Color(red: 0.95, green: 0.22, blue: 0.85), Color(red: 0.35, green: 0.10, blue: 0.65)]
-        case .royalGold:
-            return [Color(red: 0.98, green: 0.85, blue: 0.45), Color(red: 0.65, green: 0.45, blue: 0.15)]
-        case .stealthBlack:
-            return [Color(white: 0.35), Color(white: 0.15), Color(white: 0.08)]
-        case .prismRainbow:
-            return [
-                Color(red: 1.00, green: 0.22, blue: 0.35),
-                Color(red: 1.00, green: 0.55, blue: 0.10),
-                Color(red: 1.00, green: 0.88, blue: 0.15),
-                Color(red: 0.20, green: 0.95, blue: 0.40),
-                Color(red: 0.10, green: 0.85, blue: 1.00),
-                Color(red: 0.45, green: 0.35, blue: 1.00),
-                Color(red: 0.90, green: 0.25, blue: 0.95)
-            ]
         case .customUser:
             return BitchBoyEngine.activeCustomThemeStatic.outerBezelColors
+        default:
+            return [Color.white.opacity(0.14), Color.white.opacity(0.06)]
         }
     }
 
     var accentPrimary: Color {
         switch self {
-        case .petrolTeal: return Color(red: 0.22, green: 0.96, blue: 0.85)
-        case .retroMatrix: return Color(red: 0.18, green: 0.95, blue: 0.35)
-        case .neonCyber: return Color(red: 1.0, green: 0.25, blue: 0.88)
-        case .royalGold: return Color(red: 0.98, green: 0.82, blue: 0.35)
-        case .stealthBlack: return Color(white: 0.85)
-        case .prismRainbow: return Color(red: 1.00, green: 0.35, blue: 0.85)
+        case .petrolTeal: return Color.accentColor
+        case .retroMatrix: return Color(red: 0.42, green: 0.78, blue: 0.56)
+        case .neonCyber: return Color(red: 0.40, green: 0.42, blue: 0.95)
+        case .royalGold: return Color(red: 1.00, green: 0.62, blue: 0.20)
+        case .stealthBlack: return Color(white: 0.58)
+        case .prismRainbow: return Color(red: 0.35, green: 0.72, blue: 0.90)
         case .customUser: return BitchBoyEngine.activeCustomThemeStatic.accentPrimary
         }
     }
 
+    /// Subtle separator / panel outline color.
     var sectionOutline: Color {
         switch self {
-        case .petrolTeal: return Color(red: 0.96, green: 0.52, blue: 0.25)
-        case .retroMatrix: return Color(red: 0.20, green: 0.85, blue: 0.45)
-        case .neonCyber: return Color(red: 0.20, green: 0.92, blue: 0.98)
-        case .royalGold: return Color(red: 0.92, green: 0.75, blue: 0.25)
-        case .stealthBlack: return Color(white: 0.45)
-        case .prismRainbow: return Color(red: 0.25, green: 0.92, blue: 0.98)
         case .customUser: return BitchBoyEngine.activeCustomThemeStatic.sectionOutline
+        default: return Color.white.opacity(0.12)
         }
     }
 
     var headerText: Color {
         switch self {
-        case .petrolTeal: return Color(red: 0.98, green: 0.90, blue: 0.65)
-        case .retroMatrix: return Color(red: 0.65, green: 0.98, blue: 0.65)
-        case .neonCyber: return Color(red: 0.95, green: 0.75, blue: 0.98)
-        case .royalGold: return Color(red: 0.98, green: 0.92, blue: 0.70)
-        case .stealthBlack: return Color(white: 0.80)
-        case .prismRainbow: return Color(red: 1.00, green: 0.92, blue: 0.45)
         case .customUser: return BitchBoyEngine.activeCustomThemeStatic.headerText
+        default: return Color(white: 0.93)
         }
     }
 }
@@ -872,22 +945,57 @@ enum ChassisTheme: String, CaseIterable, Identifiable {
 // ============================================================================
 
 struct BitchBoyHardwareColor {
-    // Exact mapping specified for BitchBoy hardware:
-    // Red 72 (48 Hex), Green 87, Blue 41, Yellow 74, Cyan 78, Orange 61,
-    // Purple 67, Brown 83, Off 0, White 3, Pink 57, Amber 96, Turqoise 33
+    /// The hardware's fixed 128-entry velocity → RGB LED palette (velocity 0–127).
+    /// This is the industry-standard pad palette (Novation Launchpad MK2/Pro family),
+    /// transcribed from Akai's published APC mini mk2 Communication Protocol v1.0
+    /// "Velocity to RGB Color Chart". The UI renders every velocity from this table so
+    /// on-screen colors match the physical LEDs one-to-one.
+    static let paletteRGB: [UInt32] = [
+        0x000000, 0x1E1E1E, 0x7F7F7F, 0xFFFFFF, 0xFF4C4C, 0xFF0000, 0x590000, 0x190000,   // 0–7
+        0xFFBD6C, 0xFF5400, 0x591D00, 0x271B00, 0xFFFF4C, 0xFFFF00, 0x595900, 0x191900,   // 8–15
+        0x88FF4C, 0x54FF00, 0x1D5900, 0x142B00, 0x4CFF4C, 0x00FF00, 0x005900, 0x001900,   // 16–23
+        0x4CFF5E, 0x00FF19, 0x00590D, 0x001902, 0x4CFF88, 0x00FF55, 0x00591D, 0x001F12,   // 24–31
+        0x4CFFB7, 0x00FF99, 0x005935, 0x001912, 0x4CC3FF, 0x00A9FF, 0x004152, 0x001019,   // 32–39
+        0x4C88FF, 0x0055FF, 0x001D59, 0x000819, 0x4C4CFF, 0x0000FF, 0x000059, 0x000019,   // 40–47
+        0x874CFF, 0x5400FF, 0x190064, 0x0F0030, 0xFF4CFF, 0xFF00FF, 0x590059, 0x190019,   // 48–55
+        0xFF4C87, 0xFF0054, 0x59001D, 0x220013, 0xFF1500, 0x993500, 0x795100, 0x436400,   // 56–63
+        0x033900, 0x005735, 0x00547F, 0x0000FF, 0x00454F, 0x2500CC, 0x7F7F7F, 0x202020,   // 64–71
+        0xFF0000, 0xBDFF2D, 0xAFED06, 0x64FF09, 0x108B00, 0x00FF87, 0x00A9FF, 0x002AFF,   // 72–79
+        0x3F00FF, 0x7A00FF, 0xB21A7D, 0x402100, 0xFF4A00, 0x88E106, 0x72FF15, 0x00FF00,   // 80–87
+        0x3BFF26, 0x59FF71, 0x38FFCC, 0x5B8AFF, 0x3151C6, 0x877FE9, 0xD31DFF, 0xFF005D,   // 88–95
+        0xFF7F00, 0xB9B000, 0x90FF00, 0x835D07, 0x392B00, 0x144C10, 0x0D5038, 0x15152A,   // 96–103
+        0x16205A, 0x693C1C, 0xA8000A, 0xDE513D, 0xD86A1C, 0xFFE126, 0x9EE12F, 0x67B50F,   // 104–111
+        0x1E1E30, 0xDCFF6B, 0x80FFBD, 0x9A99FF, 0x8E66FF, 0x404040, 0x757575, 0xE0FFFF,   // 112–119
+        0xA00000, 0x350000, 0x1AD000, 0x074200, 0xB9B000, 0x3F3100, 0xB35F00, 0x4B1502,   // 120–127
+    ]
+
+    /// Exact on-screen color for a hardware velocity.
+    static func paletteColor(_ vel: UInt8) -> Color {
+        let rgb = paletteRGB[Int(min(vel, 127))]
+        return Color(
+            .sRGB,
+            red: Double((rgb >> 16) & 0xFF) / 255.0,
+            green: Double((rgb >> 8) & 0xFF) / 255.0,
+            blue: Double(rgb & 0xFF) / 255.0,
+            opacity: 1.0
+        )
+    }
+
+    // Named velocities used by this app (names as labelled for BitchBoy hardware).
+    // Velocity 0 is drawn as a dim graphite "unlit LED" rather than pure black so it stays visible in the UI.
     static let off       = Color(white: 0.14)
-    static let white     = Color(red: 0.98, green: 0.98, blue: 1.00)
-    static let turquoise = Color(red: 0.16, green: 0.90, blue: 0.78)
-    static let blue      = Color(red: 0.18, green: 0.46, blue: 1.00)
-    static let orange    = Color(red: 1.00, green: 0.52, blue: 0.08)
-    static let purple    = Color(red: 0.68, green: 0.22, blue: 0.96)
-    static let red       = Color(red: 1.00, green: 0.16, blue: 0.16)
-    static let yellow    = Color(red: 1.00, green: 0.92, blue: 0.10)
-    static let cyan      = Color(red: 0.10, green: 0.94, blue: 0.98)
-    static let brown     = Color(red: 0.62, green: 0.38, blue: 0.18)
-    static let green     = Color(red: 0.16, green: 0.92, blue: 0.32)
-    static let pink      = Color(red: 1.00, green: 0.30, blue: 0.72)
-    static let amber     = Color(red: 1.00, green: 0.74, blue: 0.12)
+    static let white     = paletteColor(3)
+    static let turquoise = paletteColor(33)
+    static let blue      = paletteColor(41)
+    static let orange    = paletteColor(61)
+    static let purple    = paletteColor(67)
+    static let red       = paletteColor(72)
+    static let yellow    = paletteColor(74)
+    static let cyan      = paletteColor(78)
+    static let brown     = paletteColor(83)
+    static let green     = paletteColor(87)
+    static let pink      = paletteColor(57)
+    static let amber     = paletteColor(96)
 
     struct Item: Identifiable, Hashable {
         let name: String
@@ -921,24 +1029,7 @@ struct BitchBoyHardwareColor {
     }
 
     static func color(for vel: UInt8) -> Color {
-        switch vel {
-        case 0:  return off
-        case 3:  return white
-        case 33: return turquoise
-        case 41: return blue
-        case 61: return orange
-        case 67: return purple
-        case 72: return red
-        case 74: return yellow
-        case 78: return cyan
-        case 83: return brown
-        case 87: return green
-        case 57, 95: return pink
-        case 96: return amber
-        default:
-            let nearest = knownVelocities.min(by: { abs(Int($0) - Int(vel)) < abs(Int($1) - Int(vel)) }) ?? 0
-            return color(for: nearest)
-        }
+        vel == 0 ? off : paletteColor(vel)
     }
 
     static func label(for vel: UInt8) -> String {
@@ -1498,7 +1589,7 @@ struct MSCMessage: Identifiable {
     let rawBytes: [UInt8]
 
     var summary: String {
-        let dir = isOutbound ? "TX ➡️" : "RX ⬅️"
+        let dir = isOutbound ? "TX →" : "RX ←"
         let cueStr = cueNumber.isEmpty ? "" : " Cue: \(cueNumber)"
         let listStr = cueList.isEmpty ? "" : " [List: \(cueList)]"
         let devStr = (deviceID == 127 || deviceID == 0x7F) ? "ALL" : "\(deviceID)"
@@ -1952,6 +2043,38 @@ struct PresetSlot: Codable, Identifiable {
     }
 }
 
+// MARK: - Live LED Display State
+
+/// One key's currently displayed LED velocity. Each key observes only its own cell, so an
+/// animation frame redraws just the keys whose color changed.
+@Observable
+final class LEDCell {
+    var velocity: UInt8 = 0
+}
+
+/// What the LEDs are showing right now, including light-show and reactive-FX animation frames.
+/// Kept separate from `controls` so 60–120 Hz animations never re-render the whole console.
+final class LEDDisplayStore {
+    static let keyCount = 49
+    let cells: [LEDCell] = (0..<LEDDisplayStore.keyCount).map { _ in LEDCell() }
+
+    func cell(_ index: Int) -> LEDCell {
+        cells[min(max(0, index), LEDDisplayStore.keyCount - 1)]
+    }
+
+    subscript(index: Int) -> UInt8 {
+        cells[index].velocity
+    }
+
+    /// Returns true if the value changed.
+    @discardableResult
+    func set(_ index: Int, _ velocity: UInt8) -> Bool {
+        guard index >= 0 && index < LEDDisplayStore.keyCount, cells[index].velocity != velocity else { return false }
+        cells[index].velocity = velocity
+        return true
+    }
+}
+
 // MARK: - CoreMIDI Background C-Callback Factories (Strictly Nonisolated)
 // CoreMIDI invokes packet read and notify blocks on high-priority real-time background threads (e.g. MIDIInPortThread).
 // These factory functions are declared outside @MainActor so that the C-blocks do NOT inherit @MainActor isolation,
@@ -2046,7 +2169,25 @@ private func makeCoreMIDIVirtualInBlock(for engine: BitchBoyEngine) -> MIDIReadB
 @Observable
 final class BitchBoyEngine {
     @ObservationIgnored private var lastStreamUpdateTime: Double = 0
-    var controls: [ControlItem] = []
+    var controls: [ControlItem] = [] {
+        didSet { syncLEDDisplayFromControls() }
+    }
+
+    /// Live LED colors shown on the on-screen keys (see `LEDDisplayStore`).
+    @ObservationIgnored let ledDisplay = LEDDisplayStore()
+
+    /// True while a light show or reactive FX is driving the LEDs frame-by-frame.
+    private var isLEDAnimationActive: Bool {
+        fxTimer != nil || reactiveFXTimer != nil
+    }
+
+    /// Mirrors the controls' LED state into the display, unless an animation currently owns it.
+    func syncLEDDisplayFromControls(force: Bool = false) {
+        guard force || !isLEDAnimationActive else { return }
+        for k in 0..<min(LEDDisplayStore.keyCount, controls.count) {
+            ledDisplay.set(k, controls[k].currentLED)
+        }
+    }
     var selectedIndex: Int = 0
     var selectedIndices: Set<Int> = []
     var slots: [PresetSlot] = []
@@ -2226,7 +2367,7 @@ final class BitchBoyEngine {
     var connectEffectEnabled: Bool = true
     var connectCustomFXName: String = "BITCHBOY CONNECT IGNITION"
     var showConnectionBanner: Bool = false
-    var connectionBannerTitle: String = "🔌 BITCHBOY CONTROLLER CONNECTED & READY"
+    var connectionBannerTitle: String = "BITCHBOY CONTROLLER CONNECTED & READY"
     var connectionBannerSubtitle: String = "Hardware Recognized // Playing On-Connect FX"
 
     // --- CUSTOM SOUND UPLOAD STUDIO & MODULE WINDOW / SPOTLIGHT / REARRANGE STATE ---
@@ -2389,7 +2530,6 @@ final class BitchBoyEngine {
     var routedMIDIPacketsCount: Int = 0
 
     // High performance throttling timestamps for sub-millisecond smooth animations & gesture tracking
-    @ObservationIgnored var lastStreamMessageUpdateTime: Date = Date.distantPast
     @ObservationIgnored var lastRoutedMessageUpdateTime: Date = Date.distantPast
     @ObservationIgnored var lastProtocolEventLogTime: Date = Date.distantPast
 
@@ -2405,7 +2545,7 @@ final class BitchBoyEngine {
         rotaryKnobsMIDISendEnabled = true
         setSectionBlackout(section: "all", enabled: true)
         SoundEffect.keyTap.play(with: soundPack)
-        log("⌨️ Switched Profile: HOTKEYS ONLY (MIDI Muted - No Keybind Conflicts)")
+        log("Switched Profile: HOTKEYS ONLY (MIDI Muted - No Keybind Conflicts)")
     }
 
     func applyProfileDAWMIDIOnly() {
@@ -2420,7 +2560,7 @@ final class BitchBoyEngine {
         rotaryKnobsMIDISendEnabled = true
         setSectionBlackout(section: "all", enabled: true)
         SoundEffect.knobTick.play(with: soundPack)
-        log("🎹 Switched Profile: DAW / MIDI ONLY (Hotkeys Muted)")
+        log("Switched Profile: DAW / MIDI ONLY (Hotkeys Muted)")
     }
 
     func applyProfileHybrid() {
@@ -2435,7 +2575,7 @@ final class BitchBoyEngine {
         rotaryKnobsMIDISendEnabled = true
         setSectionBlackout(section: "all", enabled: true)
         SoundEffect.knobTick.play(with: soundPack)
-        log("⚡️ Switched Profile: HYBRID (All MIDI & Hotkeys Active)")
+        log("Switched Profile: HYBRID (All MIDI & Hotkeys Active)")
     }
 
     func applyProfilePanicMute() {
@@ -2450,7 +2590,7 @@ final class BitchBoyEngine {
         rotaryKnobsMIDISendEnabled = false
         setSectionBlackout(section: "all", enabled: false)
         SoundEffect.keyTap.play(with: soundPack)
-        log("🛑 Switched Profile: PANIC MUTE (All Hardware Out Muted & Blacked Out)")
+        log("Switched Profile: PANIC MUTE (All Hardware Out Muted & Blacked Out)")
     }
 
     func unmuteAllInputs() {
@@ -2475,7 +2615,7 @@ final class BitchBoyEngine {
         }
         uiClickSoundEnabled = true
         SoundEffect.keyTap.play(with: soundPack)
-        log("🔊 Switched Profile: UNMUTE ALL (All Hardware, Sliders, Knobs & MIDI Routing Active)")
+        log("Switched Profile: UNMUTE ALL (All Hardware, Sliders, Knobs & MIDI Routing Active)")
     }
 
     func toggleMasterHardwareMIDISend() {
@@ -2484,7 +2624,7 @@ final class BitchBoyEngine {
             hardwareInputActionsEnabled = true
         }
         SoundEffect.knobTick.play(with: soundPack)
-        log(hardwareMIDISendEnabled ? "🔌 Hardware MIDI Send: ENABLED" : "🔇 Hardware MIDI Send: MUTED")
+        log(hardwareMIDISendEnabled ? "Hardware MIDI Send: ENABLED" : "Hardware MIDI Send: MUTED")
     }
 
     // --- PROTOCOL TERMINAL // INCOMING & OUTGOING PACKET MONITOR & NETWORK STATE ---
@@ -2544,6 +2684,8 @@ final class BitchBoyEngine {
     var rightWingModules: [StudioModuleID] = [.midiRouter, .customFXStudio]
     var bottomRackModules: [StudioModuleID] = [.reactiveKeyFX]
     var moduleCustomHeights: [StudioModuleID: CGFloat] = [:]
+    /// In-flight drag height; deliberately not observed through the engine (see ModuleLiveResizeState).
+    @ObservationIgnored let liveResize = ModuleLiveResizeState()
     var moduleCustomWidths: [StudioModuleID: CGFloat] = [:]
     var leftWingWidth: CGFloat = 380
     var rightWingWidth: CGFloat = 380
@@ -2870,20 +3012,24 @@ final class BitchBoyEngine {
         let wasConnected = isConnected
         let prevDest = bitchBoyDestination
 
-        bitchBoyDestination = found ? targetDest : 0
-        deviceName = found ? targetName : "Unplugged"
-        isConnected = found
+        // Only write when something changed: every write to an observed property re-renders
+        // the console, and this scan runs every 2 seconds.
+        let newDest: MIDIEndpointRef = found ? targetDest : 0
+        let newName = found ? targetName : "Unplugged"
+        if bitchBoyDestination != newDest { bitchBoyDestination = newDest }
+        if deviceName != newName { deviceName = newName }
+        if isConnected != found { isConnected = found }
 
         // CRITICAL: Only trigger connection celebration & LED sync when the physical BitchBoy controller is newly recognized!
         if isConnected && (!wasConnected || prevDest != bitchBoyDestination) {
-            log("🔌 BitchBoy Hardware Recognized: \(deviceName)")
+            log("BitchBoy Hardware Recognized: \(deviceName)")
             applyBitchBoyMIDIStudioIcon(silent: true)
             triggerBitchBoyConnectedNotificationFX(isManualTest: false)
         } else if !isConnected && wasConnected {
             showConnectionBanner = false
             SoundEffect.hardwareDisconnected.play(with: soundPack)
             postVoiceOverAnnouncement("BitchBoy Hardware Disconnected")
-            log("⚠️ BitchBoy Hardware Disconnected")
+            log("BitchBoy Hardware Disconnected")
         }
     }
 
@@ -2957,14 +3103,14 @@ final class BitchBoyEngine {
         UserDefaults.standard.set(connectCustomFXName, forKey: connectFXNameStorageKey)
         UserDefaults.standard.set(connectEffectEnabled, forKey: connectFXEnabledStorageKey)
         SoundEffect.presetSwitch.play(with: soundPack)
-        log("🔌 Set '\(fx.name)' as the BitchBoy On-Connect Notification FX!")
+        log("Set '\(fx.name)' as the BitchBoy On-Connect Notification FX!")
     }
 
     func toggleConnectEffectEnabled() {
         connectEffectEnabled.toggle()
         UserDefaults.standard.set(connectEffectEnabled, forKey: connectFXEnabledStorageKey)
         SoundEffect.knobTick.play(with: soundPack)
-        log(connectEffectEnabled ? "🔌 On-Connect FX: ENABLED (\(connectCustomFXName))" : "🔌 On-Connect FX: DISABLED")
+        log(connectEffectEnabled ? "On-Connect FX: ENABLED (\(connectCustomFXName))" : "On-Connect FX: DISABLED")
     }
 
     func triggerBitchBoyConnectedNotificationFX(isManualTest: Bool = false) {
@@ -2975,7 +3121,7 @@ final class BitchBoyEngine {
 
         // 1. Show glowing on-screen HUD Connection Banner & Mascot Greeting
         let titleName = isConnected ? deviceName.uppercased() : "BITCHBOY (PREVIEW)"
-        connectionBannerTitle = "🔌 \(titleName) CONNECTED & READY"
+        connectionBannerTitle = "\(titleName) CONNECTED & READY"
         connectionBannerSubtitle = connectEffectEnabled
             ? "PLAYING ON-CONNECT FX: \(connectCustomFXName)"
             : "69-CONTROL HARDWARE MATRIX SYNCHRONIZED"
@@ -2984,7 +3130,7 @@ final class BitchBoyEngine {
 
         withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
             showConnectionBanner = true
-            mascotSpeech = "🔌 BITCHBOY CONTROLLER ONLINE & READY!"
+            mascotSpeech = "BITCHBOY CONTROLLER ONLINE & READY!"
             mascotSpeechVisible = true
             mascotScale = 1.1
         }
@@ -3018,7 +3164,7 @@ final class BitchBoyEngine {
             oneShotFX.loopMode = .oneShot
         }
         playCustomEffect(oneShotFX)
-        log("✨ Playing BitchBoy Connection FX: '\(oneShotFX.name)'")
+        log("Playing BitchBoy Connection FX: '\(oneShotFX.name)'")
 
         // If the chosen effect is procedural (continuous wave), stop it after 2.4s and restore preset LEDs
         if oneShotFX.isProcedural {
@@ -3057,7 +3203,7 @@ final class BitchBoyEngine {
         }
 
         guard let sourceImage = baseImg else {
-            if !silent { log("⚠️ Could not load BitchBoy icon image for MIDI Studio.") }
+            if !silent { log("Could not load BitchBoy icon image for MIDI Studio.") }
             return
         }
 
@@ -3132,9 +3278,9 @@ final class BitchBoyEngine {
         if !silent {
             SoundEffect.presetSwitch.play(with: soundPack)
             if updatedCount > 0 {
-                log("🖼️ Updated BitchBoy icon in macOS MIDI Studio! (Restart Audio MIDI Setup to refresh)")
+                log("Updated BitchBoy icon in macOS MIDI Studio! (Restart Audio MIDI Setup to refresh)")
             } else {
-                log("🖼️ Saved BitchBoy icon to \(finalIconPath) — plug in BitchBoy to apply to MIDI Studio!")
+                log("Saved BitchBoy icon to \(finalIconPath) — plug in BitchBoy to apply to MIDI Studio!")
             }
         }
     }
@@ -3297,7 +3443,7 @@ final class BitchBoyEngine {
         if mscLogHistory.count > 50 {
             mscLogHistory.removeLast()
         }
-        log("📡 TX MSC: \(msg.summary)")
+        log("TX MSC: \(msg.summary)")
         SoundEffect.presetSwitch.play(with: soundPack)
     }
 
@@ -3362,7 +3508,7 @@ final class BitchBoyEngine {
         if mscLogHistory.count > 50 {
             mscLogHistory.removeLast()
         }
-        log("📥 RX MSC: \(mscMsg.summary)")
+        log("RX MSC: \(mscMsg.summary)")
         recordProtocolEvent(
             type: .msc,
             command: "MSC \(command.title.uppercased())",
@@ -3382,22 +3528,22 @@ final class BitchBoyEngine {
         case .go, .resume, .timedGo:
             selectSlot((activeSlot + 1) % slots.count)
             triggerRandomDemoReactiveFX()
-            log("🎬 MSC Auto-Trigger: GO -> Preset Slot \(slots[activeSlot].name)")
+            log("MSC Auto-Trigger: GO -> Preset Slot \(slots[activeSlot].name)")
         case .stop, .allOff, .reset, .goOff:
             setZoneLEDs(range: 0..<49, velocity: 0)
             currentFXMode = .staticFX
             fxTimer?.cancel()
             fxTimer = nil
             clearReactiveKeyFX()
-            log("🛑 MSC Auto-Trigger: STOP / PANIC Blackout")
+            log("MSC Auto-Trigger: STOP / PANIC Blackout")
         case .load:
             if let cueInt = Int(cueNumber), cueInt >= 1, cueInt <= slots.count {
                 selectSlot(cueInt - 1)
-                log("📥 MSC Auto-Trigger: LOAD -> Preset Slot \(cueInt)")
+                log("MSC Auto-Trigger: LOAD -> Preset Slot \(cueInt)")
             }
         case .fire:
             triggerBitchBoyConnectedNotificationFX(isManualTest: true)
-            log("🔥 MSC Auto-Trigger: FIRE MACRO Ignition")
+            log("MSC Auto-Trigger: FIRE MACRO Ignition")
         default:
             break
         }
@@ -3425,7 +3571,7 @@ final class BitchBoyEngine {
         let packet = ArtNetPacketBuilder.buildDMXPacket(universe: universe, channels: channels, sequence: artNetSequence)
         artNetSequence = (artNetSequence &+ 1)
         sendUDP(packet, host: host, port: artNetPort, protocolName: "Art-Net")
-        log("💡 Art-Net DMX -> \(host):\(artNetPort) Univ:\(universe) (512 Ch)")
+        log("Art-Net DMX -> \(host):\(artNetPort) Univ:\(universe) (512 Ch)")
     }
 
     func sendArtNetFullRig() {
@@ -3485,7 +3631,7 @@ final class BitchBoyEngine {
         )
 
         sendUDP(packet, host: targetHost, port: sacnPort, protocolName: "sACN")
-        log("🌟 sACN E1.31 -> \(targetHost):\(sacnPort) Univ:\(universe) Pri:\(priority) (512 Ch)")
+        log("sACN E1.31 -> \(targetHost):\(sacnPort) Univ:\(universe) Pri:\(priority) (512 Ch)")
     }
 
     @inlinable
@@ -3550,7 +3696,7 @@ final class BitchBoyEngine {
 
         let packet = OSCPacketBuilder.buildMessage(address: address, argType: argType, argValue: argValue)
         sendUDP(packet, host: host, port: port, protocolName: "OSC")
-        log("📡 OSC UDP -> \(host):\(port) \(address)\(valStr)")
+        log("OSC UDP -> \(host):\(port) \(address)\(valStr)")
     }
 
     // MARK: - Pooled UDP Transmit
@@ -3586,7 +3732,7 @@ final class BitchBoyEngine {
             guard let err else { return }
             conn.cancel()
             Task { @MainActor [weak self] in
-                self?.log("❌ \(protocolName) send error: \(err.localizedDescription)")
+                self?.log("\(protocolName) send error: \(err.localizedDescription)")
             }
         })
     }
@@ -3719,7 +3865,7 @@ final class BitchBoyEngine {
                 controls[i].oscMaxVal = 1.0
             }
         }
-        log("⚡ OSC Auto-Map Template Applied: All 65 controls configured with standard /bitchboy endpoints")
+        log("OSC Auto-Map Template Applied: All 65 controls configured with standard /bitchboy endpoints")
         SoundEffect.presetSwitch.play(with: soundPack)
     }
 
@@ -3792,7 +3938,7 @@ final class BitchBoyEngine {
                 controls[i].oscMaxVal = 1.0
             }
         }
-        log("🎭 QLab OSC Template Applied: Port 53000, 32 Cues, Transport Keys & 8 Volume Faders")
+        log("QLab OSC Template Applied: Port 53000, 32 Cues, Transport Keys & 8 Volume Faders")
         SoundEffect.presetSwitch.play(with: soundPack)
     }
 
@@ -3824,7 +3970,7 @@ final class BitchBoyEngine {
                 controls[i].oscMaxVal = 1.0
             }
         }
-        log("🎬 Resolume OSC Template Applied: Port 7000, Clip Grid Matrix & Layer Opacity Faders")
+        log("Resolume OSC Template Applied: Port 7000, Clip Grid Matrix & Layer Opacity Faders")
         SoundEffect.presetSwitch.play(with: soundPack)
     }
 
@@ -3855,7 +4001,7 @@ final class BitchBoyEngine {
                 controls[i].oscMaxVal = 1.0
             }
         }
-        log("💡 ETC EOS OSC Template Applied: Port 8000, Go/Stop & Submaster Faders")
+        log("ETC EOS OSC Template Applied: Port 8000, Go/Stop & Submaster Faders")
         SoundEffect.presetSwitch.play(with: soundPack)
     }
 
@@ -3865,7 +4011,7 @@ final class BitchBoyEngine {
             controls[i].oscAddress = ""
             controls[i].customName = ""
         }
-        log("🧹 All MIDI to OSC Mappings Cleared")
+        log("All MIDI to OSC Mappings Cleared")
         SoundEffect.keyTap.play(with: soundPack)
     }
 
@@ -3873,7 +4019,7 @@ final class BitchBoyEngine {
         for i in 0..<controls.count {
             controls[i].oscEnabled = enabled
         }
-        log("🔄 All MIDI to OSC Mappings: \(enabled ? "ENABLED" : "DISABLED")")
+        log("All MIDI to OSC Mappings: \(enabled ? "ENABLED" : "DISABLED")")
         SoundEffect.knobTick.play(with: soundPack)
     }
 
@@ -3889,7 +4035,7 @@ final class BitchBoyEngine {
         sendPanicAllNotesOffToOutputs()
         setZoneLEDs(range: 0..<49, velocity: 0)
         SoundEffect.hardwareDisconnected.play(with: soundPack)
-        log("🚨 PANIC BLACKOUT EXECUTED: All Lighting, Audio, MSC & MIDI Silenced")
+        log("PANIC BLACKOUT EXECUTED: All Lighting, Audio, MSC & MIDI Silenced")
     }
 
     func toggleBlackout() {
@@ -3900,7 +4046,7 @@ final class BitchBoyEngine {
             sendArtNetFullRig()
             sendSACNFullRig()
             SoundEffect.presetSwitch.play(with: soundPack)
-            log("💡 Blackout Disengaged — Restored Rig Levels")
+            log("Blackout Disengaged — Restored Rig Levels")
         }
     }
 
@@ -4005,7 +4151,7 @@ final class BitchBoyEngine {
 
         SoundEffect.keyTap.play(with: soundPack)
         lastStreamMessage = "[\(controls[index].label)] PRESS #\(note) V:\(activeVel)"
-        log("🎹 Tap: \(controls[index].label) (Note #\(note) Vel: \(activeVel))")
+        log("Tap: \(controls[index].label) (Note #\(note) Vel: \(activeVel))")
 
         if hardwareFeedbackEnabled {
             switch controls[index].feedbackMode {
@@ -4116,6 +4262,8 @@ final class BitchBoyEngine {
     private func stopReactiveTimer() {
         reactiveFXTimer?.cancel()
         reactiveFXTimer = nil
+        // Hand the on-screen LEDs back to the controls' state once the animation ends.
+        syncLEDDisplayFromControls()
     }
 
     func triggerRandomDemoReactiveFX() {
@@ -4162,8 +4310,7 @@ final class BitchBoyEngine {
 
         let palette: [UInt8] = [72, 61, 96, 74, 87, 33, 78, 41, 67, 57, 3]
 
-        var batch = controls
-        var didChangeUI = false
+        let batch = controls
         var hardwareNotes: [(keyIndex: Int, note: UInt8, velocity: UInt8, delta: Int)] = []
 
         for k in 0..<49 {
@@ -4250,10 +4397,7 @@ final class BitchBoyEngine {
             }
 
             let finalVel: UInt8 = maxIntensity > 0.14 ? effectVel : baseVel
-            if batch[k].currentLED != finalVel {
-                batch[k].currentLED = finalVel
-                didChangeUI = true
-            }
+            ledDisplay.set(k, finalVel)
 
             let lastSent = lastSentReactiveLEDs[k]
             let delta = abs(Int(lastSent) - Int(finalVel))
@@ -4261,10 +4405,6 @@ final class BitchBoyEngine {
             if isSignificant {
                 hardwareNotes.append((keyIndex: k, note: batch[k].number, velocity: finalVel, delta: delta))
             }
-        }
-
-        if didChangeUI {
-            controls = batch
         }
 
         if !hardwareNotes.isEmpty && isConnected && bitchBoyDestination != 0 && (now - lastHardwareMIDISendTime >= 0.016) {
@@ -4302,16 +4442,57 @@ final class BitchBoyEngine {
 
     @ObservationIgnored private var lastFaderSlideSoundTime: Date = Date.distantPast
 
+    // Fader/knob values waiting to be written into `controls`.
+    // Every write to `controls` re-renders the whole console, so while a fader or knob is being
+    // dragged we send MIDI/OSC immediately but only push values into the UI ~20x per second.
+    @ObservationIgnored private var pendingLiveValues: [Int: UInt8] = [:]
+    @ObservationIgnored private var pendingStreamMessage: String?
+    @ObservationIgnored private var isLiveValueFlushScheduled = false
+    private static let liveValueUIInterval: Duration = .milliseconds(50)
+
+    /// The most recent value for a control, including one that hasn't reached `controls` yet.
+    private func latestLiveValue(at index: Int) -> UInt8 {
+        pendingLiveValues[index] ?? controls[index].liveValue
+    }
+
+    private func scheduleLiveValueFlush() {
+        guard !isLiveValueFlushScheduled else { return }
+        isLiveValueFlushScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.liveValueUIInterval)
+            self?.flushPendingLiveValues()
+        }
+    }
+
+    /// Writes all pending fader/knob values into `controls` in one UI update.
+    func flushPendingLiveValues() {
+        isLiveValueFlushScheduled = false
+        guard !pendingLiveValues.isEmpty else { return }
+        let touchedVFaders = pendingLiveValues.keys.contains { (49..<57).contains($0) }
+        for (index, value) in pendingLiveValues where index < controls.count {
+            controls[index].liveValue = value
+        }
+        pendingLiveValues.removeAll()
+        if let message = pendingStreamMessage {
+            lastStreamMessage = message
+            pendingStreamMessage = nil
+        }
+        if currentFXMode == .vuMeter && touchedVFaders {
+            updateVUMeterFaders()
+        }
+    }
+
     func setControlLiveValue(index: Int, value: UInt8) {
         guard index < controls.count, isSectionEnabled(for: index) else { return }
-        if controls[index].liveValue == value && selectedIndex == index {
+        if latestLiveValue(at: index) == value && selectedIndex == index {
             return
         }
         recordUndoSnapshot(actionName: "Move \(controls[index].label)", debounceSeconds: 0.8)
         if selectedIndex != index {
             selectedIndex = index
         }
-        controls[index].liveValue = value
+        pendingLiveValues[index] = value
+        scheduleLiveValueFlush()
 
         // Determine if hardware MIDI output is enabled for this section
         let canSendCC: Bool = {
@@ -4333,39 +4514,28 @@ final class BitchBoyEngine {
             sendOSCForControl(index: index, isPress: true, liveVal: value)
         }
 
-        let now = Date()
-        if now.timeIntervalSince(lastStreamMessageUpdateTime) >= 0.08 {
-            lastStreamMessageUpdateTime = now
-            lastStreamMessage = "[\(controls[index].label)] CC #\(controls[index].number) VAL: \(value)"
-        }
+        // Shown with the next batched UI flush rather than as its own re-render.
+        pendingStreamMessage = "[\(controls[index].label)] CC #\(controls[index].number) VAL: \(value)"
 
+        let now = Date()
         if now.timeIntervalSince(lastFaderSlideSoundTime) >= 0.08 && uiClickSoundEnabled {
             lastFaderSlideSoundTime = now
             SoundEffect.faderSlide.play(with: soundPack)
         }
-        if currentFXMode == .vuMeter && index >= 49 && index < 57 {
-            updateVUMeterFaders()
-        }
     }
 
+    /// Pushes one light-show frame to the on-screen keys and the hardware.
+    /// Frames are written to `ledDisplay`, not `controls`, so they only redraw the affected keys.
     func batchUpdateLEDs(_ updates: [(index: Int, velocity: UInt8)]) {
         guard !updates.isEmpty else { return }
-        var didChangeUI = false
-        var batch = controls
         var midiNotes: [(note: UInt8, velocity: UInt8)] = []
 
         for (idx, vel) in updates {
-            guard idx < batch.count else { continue }
+            guard idx < controls.count, idx < LEDDisplayStore.keyCount else { continue }
             let targetVel: UInt8 = isSectionEnabled(for: idx) ? vel : 0
-            if batch[idx].currentLED != targetVel {
-                batch[idx].currentLED = targetVel
-                didChangeUI = true
-                midiNotes.append((note: batch[idx].number, velocity: targetVel))
+            if ledDisplay.set(idx, targetVel) {
+                midiNotes.append((note: controls[idx].number, velocity: targetVel))
             }
-        }
-
-        if didChangeUI {
-            controls = batch
         }
 
         if !midiNotes.isEmpty && isConnected && bitchBoyDestination != 0 {
@@ -4395,71 +4565,74 @@ final class BitchBoyEngine {
         switch mode {
         case .staticFX:
             restorePresetLEDs()
-            log("💡 FX Mode: STATIC PRESET (Restored LEDs)")
+            log("FX Mode: STATIC PRESET (Restored LEDs)")
         case .rainbowContinuous:
             startContinuousRainbowFX()
-            log("🌈 FX Mode: CONTINUOUS RAINBOW WAVE")
+            log("FX Mode: CONTINUOUS RAINBOW WAVE")
         case .knightRider:
             startKnightRiderFX()
-            log("⚡️ FX Mode: CYLON SCANNER")
+            log("FX Mode: CYLON SCANNER")
         case .matrixRain:
             startMatrixRainFX()
-            log("🌧️ FX Mode: DIGITAL MATRIX RAIN")
+            log("FX Mode: DIGITAL MATRIX RAIN")
         case .cyberPulse:
             startCyberPulseFX()
-            log("🔮 FX Mode: CYBERPUNK PULSE")
+            log("FX Mode: CYBERPUNK PULSE")
         case .vuMeter:
             startVUMeterFX()
-            log("🎚️ FX Mode: LIVE FADER VU METER")
+            log("FX Mode: LIVE FADER VU METER")
         case .fireEmbers:
             startFireEmbersFX()
-            log("🔥 FX Mode: FIRE & EMBERS")
+            log("FX Mode: FIRE & EMBERS")
         case .waterRipple:
             startWaterRippleFX()
-            log("💧 FX Mode: CENTER RIPPLE")
+            log("FX Mode: CENTER RIPPLE")
         case .starfield:
             startStarfieldFX()
-            log("✨ FX Mode: TWINKLE STARS")
+            log("FX Mode: TWINKLE STARS")
         case .audioStrobe:
             startAudioStrobeFX()
-            log("⚡️ FX Mode: STROBE FLASH")
+            log("FX Mode: STROBE FLASH")
         case .heartbeat:
             startHeartbeatFX()
-            log("💓 FX Mode: HEARTBEAT")
+            log("FX Mode: HEARTBEAT")
         case .plasmaWave:
             startPlasmaWaveFX()
-            log("🌀 FX Mode: PLASMA FIELD")
+            log("FX Mode: PLASMA FIELD")
         case .spiralVortex:
             startSpiralVortexFX()
-            log("🌪️ FX Mode: SPIRAL VORTEX")
+            log("FX Mode: SPIRAL VORTEX")
         case .eqDance:
             startEQDanceFX()
-            log("📊 FX Mode: EQ DANCE")
+            log("FX Mode: EQ DANCE")
         case .colorChase:
             startColorChaseFX()
-            log("🐍 FX Mode: COLOR RUNNER")
+            log("FX Mode: COLOR RUNNER")
         }
     }
 
     func restorePresetLEDs() {
         var batchNotes: [(note: UInt8, velocity: UInt8)] = []
+        var batch = controls
         for i in 0..<49 {
             let targetVel: UInt8
             if !isSectionEnabled(for: i) {
                 targetVel = 0
             } else {
-                switch controls[i].feedbackMode {
+                switch batch[i].feedbackMode {
                 case .toggle:
-                    targetVel = controls[i].toggleLatched ? controls[i].activeVelocity : controls[i].idleVelocity
+                    targetVel = batch[i].toggleLatched ? batch[i].activeVelocity : batch[i].idleVelocity
                 case .disabled:
                     targetVel = 0
                 default:
-                    targetVel = controls[i].idleVelocity
+                    targetVel = batch[i].idleVelocity
                 }
             }
-            controls[i].currentLED = targetVel
-            batchNotes.append((note: controls[i].number, velocity: targetVel))
+            batch[i].currentLED = targetVel
+            batchNotes.append((note: batch[i].number, velocity: targetVel))
         }
+        controls = batch
+        syncLEDDisplayFromControls(force: true)
         sendBatchNoteOn(notesAndVelocities: batchNotes)
     }
 
@@ -4475,7 +4648,7 @@ final class BitchBoyEngine {
     func runRainbowWaveRefresh() {
         guard !isRainbowRunning else { return }
         isRainbowRunning = true
-        log("✨ Sweeping Rainbow Wave Hardware LED Refresh...")
+        log("Sweeping Rainbow Wave Hardware LED Refresh...")
 
         Task { @MainActor in
             let rainbowVelocities: [UInt8] = [72, 61, 96, 74, 87, 33, 78, 41, 67, 57, 3]
@@ -4499,7 +4672,7 @@ final class BitchBoyEngine {
                 self.restorePresetLEDs()
             }
             self.isRainbowRunning = false
-            self.log("✅ Rainbow Wave Refresh Complete")
+            self.log("Rainbow Wave Refresh Complete")
         }
     }
 
@@ -4899,13 +5072,19 @@ final class BitchBoyEngine {
         fxTimer?.cancel()
         fxTimer = nil
         currentFXMode = .staticFX
+        // One write to `controls` (a single UI update) instead of 98 separate ones.
+        var batch = controls
         for i in 0..<49 {
-            controls[i].idleVelocity = 0
-            controls[i].currentLED = 0
+            batch[i].idleVelocity = 0
+            batch[i].currentLED = 0
+        }
+        controls = batch
+        syncLEDDisplayFromControls(force: true)
+        for i in 0..<49 {
             sendNoteOn(note: controls[i].number, velocity: 0)
         }
-        lastStreamMessage = "🚨 BLACKOUT / PANIC ALL LEDS OFF"
-        log("🚨 PANIC BLACKOUT TRIGGERED")
+        lastStreamMessage = "BLACKOUT / PANIC ALL LEDS OFF"
+        log("PANIC BLACKOUT TRIGGERED")
     }
 
     func cloneCurrentSlot() {
@@ -4925,7 +5104,7 @@ final class BitchBoyEngine {
         slots[targetIdx].name = "SLOT \(slotLetter) // CLONE"
         saveCurrentSlot()
         SoundEffect.presetSwitch.play(with: soundPack)
-        log("📋 Cloned \(current.name) into Slot \(slotLetter)")
+        log("Cloned \(current.name) into Slot \(slotLetter)")
     }
 
     func resetCurrentSlotToDefault() {
@@ -4937,11 +5116,12 @@ final class BitchBoyEngine {
         slots[activeSlot].name = fallback.name
         slots[activeSlot].iconName = fallback.iconName
         slots[activeSlot].accentVelocity = fallback.accentVelocity
+        flushPendingLiveValues()
         controls = slots[activeSlot].controls
         saveCurrentSlot()
         restorePresetLEDs()
         SoundEffect.presetSwitch.play(with: soundPack)
-        log("🔄 Reset \(slots[activeSlot].name) to factory defaults")
+        log("Reset \(slots[activeSlot].name) to factory defaults")
     }
 
     func exportPresetToJSON() -> String {
@@ -4957,13 +5137,14 @@ final class BitchBoyEngine {
         guard let str = NSPasteboard.general.string(forType: .string),
               let data = str.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(PresetSlot.self, from: data) else {
-            log("❌ Invalid Preset JSON in Clipboard")
+            log("Invalid Preset JSON in Clipboard")
             return
         }
         guard decoded.controls.count == 69 else {
-            log("❌ Incompatible Preset: Expected 69 controls, received \(decoded.controls.count)")
+            log("Incompatible Preset: Expected 69 controls, received \(decoded.controls.count)")
             return
         }
+        flushPendingLiveValues()
         slots[activeSlot] = decoded
         controls = decoded.controls
         saveCurrentSlot()
@@ -5070,7 +5251,7 @@ final class BitchBoyEngine {
         saveProtocolSettings()
         startOSCListener(port: port, host: host)
         SoundEffect.keyTap.play(with: soundPack)
-        log("📡 OSC Receiver updated: \(host):\(port)")
+        log("OSC Receiver updated: \(host):\(port)")
     }
 
     func updateMIDIReceiver(device: String, channel: Int) {
@@ -5079,7 +5260,7 @@ final class BitchBoyEngine {
         saveProtocolSettings()
         scanForBitchBoy()
         SoundEffect.keyTap.play(with: soundPack)
-        log("🎹 MIDI Receiver: \(device) (\(channel == 0 ? "Omni" : "Ch \(channel)"))")
+        log("MIDI Receiver: \(device) (\(channel == 0 ? "Omni" : "Ch \(channel)"))")
     }
 
     func updateArtNetReceiver(port: UInt16, host: String, universe: UInt16) {
@@ -5091,7 +5272,7 @@ final class BitchBoyEngine {
             startArtNetListener(port: port)
         }
         SoundEffect.keyTap.play(with: soundPack)
-        log("💡 Art-Net Receiver: \(host):\(port) Univ:\(universe)")
+        log("Art-Net Receiver: \(host):\(port) Univ:\(universe)")
     }
 
     func updatesACNReceiver(port: UInt16, host: String, universe: UInt16) {
@@ -5103,7 +5284,7 @@ final class BitchBoyEngine {
             startsACNListener(port: port)
         }
         SoundEffect.keyTap.play(with: soundPack)
-        log("🌟 sACN Receiver: \(host):\(port) Univ:\(universe)")
+        log("sACN Receiver: \(host):\(port) Univ:\(universe)")
     }
 
     func startOSCListener(port: UInt16 = 8000, host: String = "0.0.0.0") {
@@ -5410,7 +5591,7 @@ final class BitchBoyEngine {
         pendingProtocolEvents.removeAll()
         protocolEvents.removeAll()
         SoundEffect.keyTap.play(with: soundPack)
-        log("🗑 Protocol logs cleared")
+        log("Protocol logs cleared")
     }
 
     func toggleProtocolLoggingPaused() {
@@ -5446,7 +5627,7 @@ final class BitchBoyEngine {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         SoundEffect.presetSwitch.play(with: soundPack)
-        log("📋 Copied \(protocolEvents.count) protocol entries to clipboard")
+        log("Copied \(protocolEvents.count) protocol entries to clipboard")
     }
 
     func injectTestProtocolPacket(type: ProtocolEvent.EventType = .oscIn) {
@@ -5729,7 +5910,7 @@ final class BitchBoyEngine {
         for t in availableOutputTargets where !t.isHardwareBitchBoy {
             selectedOutputNames.insert(t.name)
         }
-        log("🔌 Selected all \(selectedOutputNames.count) external MIDI outputs")
+        log("Selected all \(selectedOutputNames.count) external MIDI outputs")
     }
 
     func sendTestNoteToOutputs() {
@@ -5738,7 +5919,7 @@ final class BitchBoyEngine {
             routeIncomingMIDIToTargets(status: 0x90, data1: n, data2: 110, isFromHardware: false)
         }
         SoundEffect.presetSwitch.play(with: soundPack)
-        log("🎵 Sent Test C-Major Chord to routed MIDI outputs")
+        log("Sent Test C-Major Chord to routed MIDI outputs")
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 350_000_000)
             for n in chord {
@@ -5751,13 +5932,13 @@ final class BitchBoyEngine {
         for ch: UInt8 in 0..<16 {
             routeIncomingMIDIToTargets(status: 0xB0 | ch, data1: 123, data2: 0, isFromHardware: false)
         }
-        log("🚨 Sent All-Notes-Off (CC 123) across Channels 1–16")
+        log("Sent All-Notes-Off (CC 123) across Channels 1–16")
     }
 
     func openAudioMIDISetupApp() {
         let url = URL(fileURLWithPath: "/System/Applications/Utilities/Audio MIDI Setup.app")
         NSWorkspace.shared.open(url)
-        log("🎛️ Opened macOS Audio MIDI Setup")
+        log("Opened macOS Audio MIDI Setup")
     }
 
     func registerTapTempo() {
@@ -5774,7 +5955,7 @@ final class BitchBoyEngine {
                 tapTempoBPM = min(240.0, max(40.0, round(60.0 / avg)))
                 // Also sync fxSpeed to BPM (120 BPM = 1.0x)
                 fxSpeed = min(2.5, max(0.4, round((tapTempoBPM / 120.0) * 10.0) / 10.0))
-                log("⏱️ Tap Tempo: \(Int(tapTempoBPM)) BPM (FX Speed \(String(format: "%.1fx", fxSpeed)))")
+                log("Tap Tempo: \(Int(tapTempoBPM)) BPM (FX Speed \(String(format: "%.1fx", fxSpeed)))")
             }
         }
         SoundEffect.knobTick.play(with: soundPack)
@@ -5886,12 +6067,16 @@ final class BitchBoyEngine {
             NSApplication.shared.applicationIconImage = badgeIcon
         }
 
-        // Always keep autoFitWindow = true so dragging/resizing the window NEVER clips the controls!
-        autoFitWindow = true
+        // Zoom mode: Auto-Fit (scale follows the window) or a fixed zoom level (console scrolls if needed).
+        if UserDefaults.standard.object(forKey: uiAutoFitStorageKey) != nil {
+            autoFitWindow = UserDefaults.standard.bool(forKey: uiAutoFitStorageKey)
+        }
         if UserDefaults.standard.object(forKey: uiScaleStorageKey) != nil {
             let saved = UserDefaults.standard.double(forKey: uiScaleStorageKey)
-            if saved >= 0.15 && saved <= 2.5 {
+            if saved >= Self.minZoom && saved <= Self.maxZoom {
                 uiScale = CGFloat(saved)
+            } else {
+                autoFitWindow = true
             }
         }
         if UserDefaults.standard.object(forKey: alwaysOnTopStorageKey) != nil {
@@ -5916,7 +6101,7 @@ final class BitchBoyEngine {
         Self.activeCustomThemeStatic = self.activeCustomTheme
 
         if let savedThemeName = UserDefaults.standard.string(forKey: themeStorageKey),
-           let savedTh = ChassisTheme(rawValue: savedThemeName) {
+           let savedTh = ChassisTheme(storedName: savedThemeName) {
             self.currentTheme = savedTh
         }
 
@@ -5930,7 +6115,7 @@ final class BitchBoyEngine {
         UserDefaults.standard.set(isWindowAlwaysOnTop, forKey: alwaysOnTopStorageKey)
         applyWindowAlwaysOnTop()
         SoundEffect.knobTick.play(with: soundPack)
-        log(isWindowAlwaysOnTop ? "📌 Window pinned Always On Top" : "📌 Window unpinned (normal level)")
+        log(isWindowAlwaysOnTop ? "Window pinned Always On Top" : "Window unpinned (normal level)")
     }
 
     func applyWindowAlwaysOnTop() {
@@ -5982,7 +6167,7 @@ final class BitchBoyEngine {
         UserDefaults.standard.set(theme.id.uuidString, forKey: activeCustomThemeIDStorageKey)
         UserDefaults.standard.set(currentTheme.rawValue, forKey: themeStorageKey)
         SoundEffect.presetSwitch.play(with: soundPack)
-        log("🎨 Applied Custom Theme: '\(theme.name)'")
+        log("Applied Custom Theme: '\(theme.name)'")
     }
 
     func saveAndApplyActiveCustomTheme() {
@@ -6181,13 +6366,13 @@ final class BitchBoyEngine {
             tagName: "v3.0.0",
             name: "BitchManager v3.0.0 // Mapping & Show Control Release",
             body: """
-            ### 🚀 BitchManager v3.0.0 Release Notes
+            ### BitchManager v3.0.0 Release Notes
 
             - **Right-Click Mapping Editor**: View and edit any key, fader, or knob's mapping, LED feedback, and action assignment.
             - **Show Control Engines**: Per-key OSC, MIDI Show Control, Art-Net 4, and sACN (E1.31) output.
             - **Undo / Redo & Copy / Paste**: Full undo history plus copy, paste, and duplicate for control configs and LED colors.
             - **Hardware MIDI Isolation**: Per-section mute switches, quick scenario profiles, and live packet counters.
-            - **Creator Card**: Click the TAYLOR FOSSEN badge to say hi (and buy me a coffee ☕).
+            - **Creator Card**: Click the TAYLOR FOSSEN badge to say hi (and buy me a coffee ).
             """,
             htmlURL: "https://github.com/kookly/BitchManager/releases",
             publishedAt: "2026-10-24T12:00:00Z",
@@ -6531,7 +6716,7 @@ final class BitchBoyEngine {
                 UserDefaults.standard.set(soundPack.rawValue, forKey: soundPackStorageKey)
                 customSoundUpdateToken += 1
                 effect.play(with: .customUser)
-                log("🔊 Uploaded Custom Sound '\(url.lastPathComponent)' for \(effect.displayName)")
+                log("Uploaded Custom Sound '\(url.lastPathComponent)' for \(effect.displayName)")
             }
         }
     }
@@ -6540,14 +6725,14 @@ final class BitchBoyEngine {
         CustomSoundBank.shared.clearCustomSound(for: effect)
         customSoundUpdateToken += 1
         SoundEffect.knobTick.play(with: soundPack)
-        log("🗑️ Cleared custom sound for \(effect.displayName)")
+        log("Cleared custom sound for \(effect.displayName)")
     }
 
     func clearAllCustomSoundFiles() {
         CustomSoundBank.shared.clearAllCustomSounds()
         customSoundUpdateToken += 1
         SoundEffect.knobTick.play(with: soundPack)
-        log("🗑️ Reset all custom sounds to default")
+        log("Reset all custom sounds to default")
     }
 
     // ------------------------------------------------------------------------
@@ -6649,7 +6834,7 @@ final class BitchBoyEngine {
 
         sanitizeAndDeduplicateModules()
         SoundEffect.keyTap.play(with: soundPack)
-        log("📍 Moved '\(module.shortName)' to \(zone.displayName)")
+        log("Moved '\(module.shortName)' to \(zone.displayName)")
     }
 
     func moveModuleWithinZone(_ module: StudioModuleID, direction: Int) {
@@ -6766,7 +6951,8 @@ final class BitchBoyEngine {
             else if currentH < 540 { nextH = 620 }
             else { nextH = 300 }
         }
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+        // Keep this short: animating a height change re-lays out the entire console every frame.
+        withAnimation(.snappy(duration: 0.18)) {
             moduleCustomHeights[module] = nextH
         }
         saveModuleSizes()
@@ -6857,8 +7043,9 @@ final class BitchBoyEngine {
     }
 
     func moduleTextScale(_ module: StudioModuleID, isSpotlight: Bool = false) -> CGFloat {
-        if isSpotlight { return 1.75 }
-        return 1.42
+        // Tuned for the shared type scale so module text matches the rest of the console.
+        if isSpotlight { return 1.15 }
+        return 1.0
     }
 
     func toggleSpotlightModule(_ module: StudioModuleID) {
@@ -6878,7 +7065,7 @@ final class BitchBoyEngine {
         withAnimation(.spring(response: 0.32, dampingFraction: 0.72)) {
             isRearrangingModules.toggle()
         }
-        log(isRearrangingModules ? "📱 Module Placement & Dynamic Resizing Mode: ACTIVE" : "✅ Module Layout Locked")
+        log(isRearrangingModules ? "Module Placement & Dynamic Resizing Mode: ACTIVE" : "Module Layout Locked")
     }
 
     func swapModules(_ first: StudioModuleID, _ second: StudioModuleID) {
@@ -6907,6 +7094,48 @@ final class BitchBoyEngine {
         } else {
             moveModuleToZone(first, zone: zone2)
         }
+        moduleOrder = leftWingModules + rightWingModules + bottomRackModules
+        saveModuleLayout()
+        SoundEffect.keyTap.play(with: soundPack)
+    }
+
+    /// Live drag-and-drop reordering: slides `dragged` into `target`'s position (within or across zones).
+    /// Called repeatedly while hovering, so it is silent; `commitModuleDrag()` persists the result.
+    func reorderModuleLive(_ dragged: StudioModuleID, onto target: StudioModuleID) {
+        guard dragged != target, !dragged.isHardwareModule, !target.isHardwareModule,
+              !detachedModules.contains(dragged) else { return }
+        let targetZone = currentZone(of: target)
+        guard targetZone != .floating else { return }
+
+        func targetIndex() -> Int? {
+            switch targetZone {
+            case .leftWing: return leftWingModules.firstIndex(of: target)
+            case .rightWing: return rightWingModules.firstIndex(of: target)
+            case .bottomRack: return bottomRackModules.firstIndex(of: target)
+            case .floating: return nil
+            }
+        }
+        guard let insertAt = targetIndex() else { return }
+
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+            leftWingModules.removeAll { $0 == dragged }
+            rightWingModules.removeAll { $0 == dragged }
+            bottomRackModules.removeAll { $0 == dragged }
+            switch targetZone {
+            case .leftWing: leftWingModules.insert(dragged, at: min(insertAt, leftWingModules.count))
+            case .rightWing: rightWingModules.insert(dragged, at: min(insertAt, rightWingModules.count))
+            case .bottomRack: bottomRackModules.insert(dragged, at: min(insertAt, bottomRackModules.count))
+            case .floating: break
+            }
+            moduleOrder = leftWingModules + rightWingModules + bottomRackModules
+        }
+    }
+
+    /// Finishes a module drag: persists the layout and clears drag state.
+    func commitModuleDrag() {
+        guard draggingModule != nil else { return }
+        draggingModule = nil
+        sanitizeAndDeduplicateModules()
         moduleOrder = leftWingModules + rightWingModules + bottomRackModules
         saveModuleLayout()
         SoundEffect.keyTap.play(with: soundPack)
@@ -7000,7 +7229,7 @@ final class BitchBoyEngine {
             sanitizeAndDeduplicateModules()
         }
         saveModuleSizes()
-        log("🔄 Reset Module Layout to Default Positions")
+        log("Reset Module Layout to Default Positions")
     }
 
     private func saveModuleOrder() {
@@ -7076,7 +7305,7 @@ final class BitchBoyEngine {
             }
         }
         SoundEffect.knobTick.play(with: soundPack)
-        log("↙ Re-docked '\(module.rawValue)' back into console")
+        log("Re-docked '\(module.rawValue)' back into console")
     }
 
     func dockAllModules() {
@@ -7085,32 +7314,39 @@ final class BitchBoyEngine {
         for mod in StudioModuleID.allCases where detachedModules.contains(mod) || moduleWindows[mod] != nil {
             dockModuleBackFromWindow(mod)
         }
-        log("↙ All modules docked back into main console")
+        log("All modules docked back into main console")
     }
 
+    static let minZoom: CGFloat = 0.5
+    static let maxZoom: CGFloat = 2.0
+
+    /// Sets a fixed console zoom. The window size is left alone; the console scrolls if it no longer fits.
     func setManualZoom(_ newScale: CGFloat) {
-        let clamped = min(2.2, max(0.15, (newScale * 20.0).rounded() / 20.0))
-        uiScale = clamped
-        autoFitWindow = true // Keep auto-fit active so resizing the window afterwards still scales the UI and never clips!
-        UserDefaults.standard.set(Double(uiScale), forKey: uiScaleStorageKey)
-        resizeMainWindowToScale(clamped)
-        log("🔍 Window & UI scaled to \(Int(round(clamped * 100)))%")
+        let clamped = min(Self.maxZoom, max(Self.minZoom, (newScale * 20.0).rounded() / 20.0))
+        withAnimation(.easeInOut(duration: 0.22)) {
+            uiScale = clamped
+            autoFitWindow = false
+        }
+        UserDefaults.standard.set(Double(clamped), forKey: uiScaleStorageKey)
+        UserDefaults.standard.set(false, forKey: uiAutoFitStorageKey)
+        log("Console zoom set to \(Int(round(clamped * 100)))%")
     }
 
+    /// Steps zoom from whatever scale is currently on screen (works from Auto-Fit too).
     func zoomInUI() {
-        let base = autoFitWindow ? lastComputedFitScale : uiScale
-        setManualZoom(base + 0.10)
+        setManualZoom(lastComputedFitScale + 0.10)
     }
 
     func zoomOutUI() {
-        let base = autoFitWindow ? lastComputedFitScale : uiScale
-        setManualZoom(base - 0.10)
+        setManualZoom(lastComputedFitScale - 0.10)
     }
 
     func enableAutoFitWindow() {
-        autoFitWindow = true
+        withAnimation(.easeInOut(duration: 0.22)) {
+            autoFitWindow = true
+        }
         UserDefaults.standard.set(true, forKey: uiAutoFitStorageKey)
-        log("📐 UI Scaling set to Auto-Fit Window")
+        log("Console zoom set to Auto-Fit Window")
     }
 
     func loadCustomEffectsFromDisk() {
@@ -7155,7 +7391,7 @@ final class BitchBoyEngine {
         }
         saveCustomEffectsToDisk()
         SoundEffect.presetSwitch.play(with: soundPack)
-        log("💾 Saved Custom Light Show: '\(editingCustomFX.name)'")
+        log("Saved Custom Light Show: '\(editingCustomFX.name)'")
     }
 
     func createNewBlankCustomFX() {
@@ -7169,7 +7405,7 @@ final class BitchBoyEngine {
         editingCustomFX = blank
         editingFrameIndex = 0
         previewCurrentCustomFrameOnHardware()
-        log("✨ Created new blank Custom Light Show")
+        log("Created new blank Custom Light Show")
     }
 
     func deleteSavedCustomFX(_ fx: CustomLightEffect) {
@@ -7178,7 +7414,7 @@ final class BitchBoyEngine {
             customEffects = CustomLightEffect.buildStarterEffects()
         }
         saveCustomEffectsToDisk()
-        log("🗑️ Deleted Custom Show '\(fx.name)'")
+        log("Deleted Custom Show '\(fx.name)'")
     }
 
     func selectCustomFXForEditing(_ fx: CustomLightEffect) {
@@ -7186,17 +7422,20 @@ final class BitchBoyEngine {
         editingFrameIndex = 0
         rightWingTab = fx.isProcedural ? "WAVESYNTH" : "SEQUENCER"
         previewCurrentCustomFrameOnHardware()
-        log("✏️ Loaded '\(fx.name)' into FX Studio")
+        log("Loaded '\(fx.name)' into FX Studio")
     }
 
     func previewCurrentCustomFrameOnHardware() {
         guard !editingCustomFX.frames.isEmpty else { return }
         let safeIdx = min(max(0, editingFrameIndex), editingCustomFX.frames.count - 1)
         let frame = editingCustomFX.frames[safeIdx]
+        var batch = controls
         for k in 0..<min(49, frame.count) {
-            let v = frame[k]
-            controls[k].currentLED = v
-            sendNoteOn(note: controls[k].number, velocity: v)
+            batch[k].currentLED = frame[k]
+        }
+        controls = batch
+        for k in 0..<min(49, frame.count) {
+            sendNoteOn(note: controls[k].number, velocity: frame[k])
         }
     }
 
@@ -7394,7 +7633,7 @@ final class BitchBoyEngine {
         rightWingTab = "SEQUENCER"
         previewCurrentCustomFrameOnHardware()
         SoundEffect.presetSwitch.play(with: soundPack)
-        log("⚡ Baked Procedural Wave into 12 editable keyframes!")
+        log("Baked Procedural Wave into 12 editable keyframes!")
     }
 
     func playCustomEffect(_ fx: CustomLightEffect) {
@@ -7465,7 +7704,7 @@ final class BitchBoyEngine {
                     }
                 }
             }
-        log("▶️ Playing Custom FX: \(fx.name)")
+        log("Playing Custom FX: \(fx.name)")
     }
 
     func stopCustomEffect() {
@@ -7474,7 +7713,7 @@ final class BitchBoyEngine {
         fxTimer?.cancel()
         fxTimer = nil
         restorePresetLEDs()
-        log("⏹ Stopped Custom FX (Restored Preset LEDs)")
+        log("Stopped Custom FX (Restored Preset LEDs)")
     }
 
     func exportCustomFXToClipboard() {
@@ -7489,7 +7728,7 @@ final class BitchBoyEngine {
         guard let str = NSPasteboard.general.string(forType: .string),
               let data = str.data(using: .utf8),
               var decoded = try? JSONDecoder().decode(CustomLightEffect.self, from: data) else {
-            log("❌ Clipboard does not contain valid Custom FX JSON")
+            log("Clipboard does not contain valid Custom FX JSON")
             return
         }
         decoded.id = UUID()
@@ -7571,7 +7810,7 @@ final class BitchBoyEngine {
                 up.flags = flags
                 up.post(tap: .cghidEventTap)
             }
-            log("⌨️ Native QWERTY Fired: \(cleanKey.uppercased())")
+            log("Native QWERTY Fired: \(cleanKey.uppercased())")
             return
         }
 
@@ -7586,7 +7825,7 @@ final class BitchBoyEngine {
             up.flags = flags
             up.post(tap: .cghidEventTap)
         }
-        log("⌨️ Native QWERTY Unicode Fired: \(cleanKey)")
+        log("Native QWERTY Unicode Fired: \(cleanKey)")
     }
 
     func sendOSC(host: String, port: UInt16, address: String) {
@@ -7615,6 +7854,7 @@ final class BitchBoyEngine {
 
     func saveCurrentSlot() {
         guard slots.indices.contains(activeSlot) else { return }
+        flushPendingLiveValues()
         slots[activeSlot].controls = controls
         slots[activeSlot].globalRules = globalRules
         scheduleSlotPersistence()
@@ -7669,6 +7909,8 @@ final class BitchBoyEngine {
            now.timeIntervalSince(last.timestamp) < debounceSeconds {
             return
         }
+        // Capture values still waiting on a batched UI flush.
+        flushPendingLiveValues()
         let snapshot = UndoSnapshot(
             description: actionName,
             controls: self.controls,
@@ -7691,6 +7933,7 @@ final class BitchBoyEngine {
 
     func undo() {
         guard let previous = undoStack.popLast() else { return }
+        flushPendingLiveValues()
         let current = UndoSnapshot(
             description: previous.description,
             controls: self.controls,
@@ -7727,13 +7970,14 @@ final class BitchBoyEngine {
         }
         saveCurrentSlot()
         showToast("UNDO: \(previous.description)", icon: "arrow.uturn.backward.circle.fill")
-        log("↩️ Undid: \(previous.description) (\(undoStack.count) steps in memory)")
+        log("Undid: \(previous.description) (\(undoStack.count) steps in memory)")
         SoundEffect.presetSwitch.play(with: soundPack)
         postVoiceOverAnnouncement("Undid: \(previous.description)")
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
+        flushPendingLiveValues()
         let current = UndoSnapshot(
             description: next.description,
             controls: self.controls,
@@ -7770,7 +8014,7 @@ final class BitchBoyEngine {
         }
         saveCurrentSlot()
         showToast("REDO: \(next.description)", icon: "arrow.uturn.forward.circle.fill")
-        log("↪️ Redid: \(next.description)")
+        log("Redid: \(next.description)")
         SoundEffect.presetSwitch.play(with: soundPack)
         postVoiceOverAnnouncement("Redid: \(next.description)")
     }
@@ -7783,7 +8027,7 @@ final class BitchBoyEngine {
         lastUndoActionName = ""
         lastRedoActionName = ""
         showToast("CLEARED UNDO MEMORY", icon: "trash.circle.fill")
-        log("🗑️ Undo / Redo history cleared from memory.")
+        log("Undo / Redo history cleared from memory.")
         SoundEffect.knobTick.play(with: soundPack)
     }
 
@@ -7799,7 +8043,7 @@ final class BitchBoyEngine {
             NSPasteboard.general.setString(str, forType: .string)
         }
         showToast("COPIED CONFIG: \(controls[idx].label)", icon: "doc.on.doc.fill")
-        log("📋 Copied control settings for \(controls[idx].label)")
+        log("Copied control settings for \(controls[idx].label)")
         SoundEffect.knobTick.play(with: soundPack)
         postVoiceOverAnnouncement("Copied configuration for \(controls[idx].label)")
     }
@@ -7833,7 +8077,7 @@ final class BitchBoyEngine {
         }
         saveCurrentSlot()
         showToast("PASTED CONFIG TO \(controls[targetIndex].label)", icon: "doc.badge.arrow.up.fill")
-        log("📋 Pasted configuration onto \(controls[targetIndex].label)")
+        log("Pasted configuration onto \(controls[targetIndex].label)")
         SoundEffect.keyTap.play(with: soundPack)
         postVoiceOverAnnouncement("Pasted configuration to \(controls[targetIndex].label)")
     }
@@ -7858,7 +8102,7 @@ final class BitchBoyEngine {
         }
         saveCurrentSlot()
         showToast(targets.count > 1 ? "PASTED TO \(targets.count) CONTROLS" : "PASTED TO \(controls[targets[0]].label)", icon: "doc.badge.arrow.up.fill")
-        log("📋 Pasted configuration to \(targets.count) control(s)")
+        log("Pasted configuration to \(targets.count) control(s)")
         SoundEffect.keyTap.play(with: soundPack)
     }
 
@@ -7892,7 +8136,7 @@ final class BitchBoyEngine {
         let vel = controls[idx].activeVelocity > 0 ? controls[idx].activeVelocity : controls[idx].idleVelocity
         copiedColorVelocity = vel
         showToast("COPIED COLOR: \(BitchBoyHardwareColor.formattedLabel(for: vel))", icon: "paintpalette.fill")
-        log("🎨 Copied LED color: \(BitchBoyHardwareColor.formattedLabel(for: vel)) (Vel #\(vel))")
+        log("Copied LED color: \(BitchBoyHardwareColor.formattedLabel(for: vel)) (Vel #\(vel))")
         SoundEffect.knobTick.play(with: soundPack)
     }
 
@@ -7953,7 +8197,7 @@ final class BitchBoyEngine {
         }
         saveCurrentSlot()
         showToast("RESET \(controls[idx].label) TO DEFAULT", icon: "arrow.counterclockwise.circle.fill")
-        log("🔄 Reset \(controls[idx].label) to default factory mapping")
+        log("Reset \(controls[idx].label) to default factory mapping")
         SoundEffect.keyTap.play(with: soundPack)
     }
 
@@ -7979,7 +8223,7 @@ final class BitchBoyEngine {
         }
         saveCurrentSlot()
         showToast(targets.count > 1 ? "RESET \(targets.count) CONTROLS" : "RESET CONTROL", icon: "arrow.counterclockwise.circle.fill")
-        log("🔄 Reset \(targets.count) control(s) to factory defaults")
+        log("Reset \(targets.count) control(s) to factory defaults")
         SoundEffect.keyTap.play(with: soundPack)
     }
 
@@ -7994,7 +8238,7 @@ final class BitchBoyEngine {
         guard editingCustomFX.frames.indices.contains(editingFrameIndex) else { return }
         copiedFXFrame = editingCustomFX.frames[editingFrameIndex]
         showToast("COPIED FX FRAME #\(editingFrameIndex + 1)", icon: "doc.on.doc.fill")
-        log("📋 Copied Custom FX Frame #\(editingFrameIndex + 1)")
+        log("Copied Custom FX Frame #\(editingFrameIndex + 1)")
         SoundEffect.knobTick.play(with: soundPack)
     }
 
@@ -8013,7 +8257,7 @@ final class BitchBoyEngine {
         saveCustomEffectsToDisk()
         previewCurrentCustomFrameOnHardware()
         showToast("PASTED FX FRAME #\(editingFrameIndex + 1)", icon: "doc.badge.arrow.up.fill")
-        log("📋 Pasted Custom FX Frame onto #\(editingFrameIndex + 1)")
+        log("Pasted Custom FX Frame onto #\(editingFrameIndex + 1)")
         SoundEffect.keyTap.play(with: soundPack)
     }
 
@@ -8029,7 +8273,7 @@ final class BitchBoyEngine {
             playCustomEffect(editingCustomFX)
         }
         showToast("ENGINE SET TO \(targetFPS) FPS PROMOTION", icon: "bolt.fill")
-        log("⚡️ Graphics & Lighting Engine Frame Rate set to \(targetFPS) FPS")
+        log("Graphics & Lighting Engine Frame Rate set to \(targetFPS) FPS")
         SoundEffect.knobTick.play(with: soundPack)
     }
 
@@ -8062,14 +8306,18 @@ final class BitchBoyEngine {
     }
 
     func setZoneLEDs(range: Range<Int>, velocity: UInt8) {
+        var batch = controls
+        for i in range where batch[i].hasLED {
+            batch[i].idleVelocity = velocity
+            batch[i].currentLED = velocity
+        }
+        controls = batch
         for i in range where controls[i].hasLED {
-            controls[i].idleVelocity = velocity
-            controls[i].currentLED = velocity
             sendNoteOn(note: controls[i].number, velocity: velocity)
         }
         saveCurrentSlot()
         SoundEffect.keyTap.play(with: soundPack)
-        log("⚡️ Applied Velocity \(velocity) to Range [\(range.lowerBound)..\(range.upperBound - 1)]")
+        log("Applied Velocity \(velocity) to Range [\(range.lowerBound)..\(range.upperBound - 1)]")
     }
 
     private static let logDateFormatter: DateFormatter = {
@@ -8097,14 +8345,12 @@ struct HoverGrowModifier: ViewModifier {
     var lift: CGFloat = 0.0
     var brightnessBoost: Double = 0.03
     @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    // Hover feedback is a quiet highlight only; controls no longer grow or lift.
     func body(content: Content) -> some View {
         content
-            .scaleEffect((isHovered && !reduceMotion) ? scale : 1.0)
-            .offset(y: (isHovered && !reduceMotion) ? -lift : 0)
-            .brightness(isHovered ? brightnessBoost : 0.0)
-            .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72), value: isHovered)
+            .brightness(isHovered ? 0.04 : 0.0)
+            .animation(.easeOut(duration: 0.12), value: isHovered)
             .onHover { hovering in
                 isHovered = hovering
             }
@@ -8117,42 +8363,24 @@ extension View {
     }
 }
 
+/// Decorative hardware screws were removed in the minimal design; kept as a no-op for layout call sites.
 struct ScrewRivetView: View {
     var size: CGFloat = 11
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [Color(white: 0.94), Color(white: 0.65), Color(white: 0.35)],
-                        center: .topLeading,
-                        startRadius: 1,
-                        endRadius: size / 1.7
-                    )
-                )
-                .frame(width: size, height: size)
-                .shadow(color: .black.opacity(0.7), radius: 1, x: 0.5, y: 0.5)
-
-            // Cross slot
-            Rectangle()
-                .fill(Color(white: 0.18))
-                .frame(width: size * 0.65, height: 1.2)
-            Rectangle()
-                .fill(Color(white: 0.18))
-                .frame(width: 1.2, height: size * 0.65)
-        }
-        .accessibilityHidden(true)
+        Color.clear
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }
 
+/// Pixel-art mascot. The artwork is the one intentionally retro element; it is drawn crisp
+/// (nearest-neighbor) with no glow so it sits quietly in the minimal interface.
 struct BitchBoyOfficialMascotView: View {
     var auraColor: Color = .cyan
     var onTap: (() -> Void)? = nil
 
     @State private var isHovered = false
-    @State private var isPressed = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var mascotNSImage: NSImage? {
         if let img = NSImage(named: "BitchBoyMascot") { return img }
@@ -8162,50 +8390,38 @@ struct BitchBoyOfficialMascotView: View {
     }
 
     var body: some View {
-        Button(action: {
-            isPressed = true
-            onTap?()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                isPressed = false
-            }
-        }) {
+        Button(action: { onTap?() }) {
             Group {
                 if let nsImg = mascotNSImage {
                     Image(nsImage: nsImg)
-                        .interpolation(.none) // Keep crisp pixel art edge
+                        .interpolation(.none)
                         .resizable()
                         .scaledToFit()
                         .frame(width: 124, height: 70)
-                        .blendMode(.screen) // Melts any dark background into the PCB
-                        .shadow(color: auraColor.opacity(isHovered ? 1.0 : 0.85), radius: isHovered ? 10 : 7)
-                        .shadow(color: auraColor.opacity(isHovered ? 0.70 : 0.40), radius: isHovered ? 18 : 12)
                 } else {
-                    Image(systemName: "gamecontroller.fill")
-                        .font(.system(size: 42))
-                        .foregroundColor(auraColor)
-                        .shadow(color: auraColor.opacity(0.85), radius: 8)
+                    Text("BitchBoy")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(Color(white: 0.88))
                 }
             }
-            // Tall enough for the 70pt art at peak bounce (1.1 pop × 1.06 hover ≈ 82pt), so it never overlaps neighbors.
+            .opacity(isHovered ? 1.0 : 0.88)
             .frame(width: 226, height: 84)
-            .scaleEffect((isPressed && !reduceMotion) ? 0.94 : ((isHovered && !reduceMotion) ? 1.06 : 1.0))
-            .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.6), value: isPressed)
-            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.7), value: isHovered)
-            .onHover { h in isHovered = h }
+            .contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .onHover { isHovered = $0 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("BitchBoy Mascot")
-        .accessibilityHint("Click to trigger mascot interaction sound")
+        .accessibilityLabel("BitchBoy mascot")
+        .accessibilityHint("Plays the interaction sound")
     }
 }
 
+/// Pixel-art BitchBoy wordmark, drawn crisp with no glow.
 struct BitchBoyGlowingLogoView: View {
     var auraColor: Color = .cyan
     var onTap: (() -> Void)? = nil
 
     @State private var isHovered = false
-    @State private var isPressed = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var logoNSImage: NSImage? {
         if let img = NSImage(named: "BitchBoyWordLogo") { return img }
@@ -8215,40 +8431,32 @@ struct BitchBoyGlowingLogoView: View {
     }
 
     var body: some View {
-        Button(action: {
-            isPressed = true
-            onTap?()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                isPressed = false
-            }
-        }) {
+        Button(action: { onTap?() }) {
             Group {
                 if let nsImg = logoNSImage {
                     Image(nsImage: nsImg)
-                        .interpolation(.high)
+                        .interpolation(.none)
                         .resizable()
                         .scaledToFit()
-                        .padding(.horizontal, 6)
-                        .blendMode(.screen)
-                        .shadow(color: auraColor.opacity(isHovered ? 1.0 : 0.85), radius: isHovered ? 8 : 6)
-                        .shadow(color: auraColor.opacity(isHovered ? 0.65 : 0.35), radius: isHovered ? 16 : 12)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
                 } else {
-                    Text("BiTCHBOY")
-                        .font(.system(size: 22, weight: .heavy, design: .monospaced))
-                        .foregroundColor(.white)
-                        .shadow(color: auraColor.opacity(0.85), radius: 8)
+                    Text("BitchBoy")
+                        .font(.system(size: 22, weight: .semibold))
+                        .tracking(-0.4)
+                        .foregroundColor(Color(white: 0.94))
                 }
             }
+            .opacity(isHovered ? 1.0 : 0.9)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            .scaleEffect((isPressed && !reduceMotion) ? 0.95 : ((isHovered && !reduceMotion) ? 1.03 : 1.0))
-            .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.6), value: isPressed)
-            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.7), value: isHovered)
-            .onHover { h in isHovered = h }
+            .contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .onHover { isHovered = $0 }
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .center)
-        .accessibilityLabel("BitchBoy Logo")
-        .accessibilityHint("Click to trigger logo interaction sound")
+        .accessibilityLabel("BitchBoy logo")
+        .accessibilityHint("Plays the interaction sound")
     }
 }
 
@@ -8259,12 +8467,14 @@ struct HardwareKeyCap: View, Equatable {
     let sectionBorder: Color
     var keyWidth: CGFloat = 52
     var keyHeight: CGFloat = 45
+    /// Displayed LED velocity (from the live LED display); falls back to the control's state.
+    var ledVelocity: UInt8? = nil
     let onTap: () -> Void
 
     @State private var isHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var isLit: Bool { item.currentLED > 0 }
+    var isLit: Bool { (ledVelocity ?? item.currentLED) > 0 }
 
     static func == (lhs: HardwareKeyCap, rhs: HardwareKeyCap) -> Bool {
         return lhs.item.number == rhs.item.number &&
@@ -8281,7 +8491,8 @@ struct HardwareKeyCap: View, Equatable {
                lhs.color == rhs.color &&
                lhs.sectionBorder == rhs.sectionBorder &&
                lhs.keyWidth == rhs.keyWidth &&
-               lhs.keyHeight == rhs.keyHeight
+               lhs.keyHeight == rhs.keyHeight &&
+               lhs.ledVelocity == rhs.ledVelocity
     }
 
     var body: some View {
@@ -8290,117 +8501,83 @@ struct HardwareKeyCap: View, Equatable {
             onTap()
         }) {
             ZStack {
-                // Keycap Base: Precision milled dark obsidian keycap with satin sheen
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(
-                        LinearGradient(
-                            colors: isLit
-                                ? [color.opacity(0.92), color.opacity(0.50)]
-                                : [Color(red: 0.16, green: 0.18, blue: 0.21), Color(red: 0.08, green: 0.09, blue: 0.11)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+                // Key face: flat graphite, tinted by the LED color when lit
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color(white: item.isPressed ? 0.21 : 0.165))
 
-                // Top chamfer specular light reflection edge
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(
-                        LinearGradient(
-                            colors: [Color.white.opacity(isLit ? 0.38 : 0.18), Color.clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 1
-                    )
-
-                // Ambient LED halo underglow when active
                 if isLit {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(
-                            RadialGradient(
-                                colors: [color.opacity(0.48), Color.clear],
-                                center: .center,
-                                startRadius: 2,
-                                endRadius: 24
-                            )
-                        )
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(color.opacity(0.14))
                 }
 
-                // Key Face Bezel with sharp selection border
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
                         isSelected
-                            ? Color(red: 0.22, green: 0.96, blue: 0.76)
-                            : (isHovered ? Color.white.opacity(0.85) : sectionBorder.opacity(0.75)),
-                        lineWidth: (isSelected || isHovered) ? 1.8 : 0.9
-                    )
-                    .shadow(
-                        color: isHovered
-                            ? (isLit ? color.opacity(0.9) : Color.white.opacity(0.35))
-                            : (isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76).opacity(0.85) : (isLit ? color.opacity(0.55) : .clear)),
-                        radius: isHovered ? 5 : (isSelected ? 5 : (isLit ? 4 : 0))
+                            ? Color.accentColor
+                            : Color.white.opacity(isHovered ? 0.22 : 0.07),
+                        lineWidth: isSelected ? 1.5 : 1
                     )
 
-                // Labels & Center Action Icon / QWERTY Shortcut Badge
-                VStack(spacing: 0) {
-                    Text(item.customName.isEmpty ? item.label : item.customName)
-                        .font(.system(size: 11, weight: .heavy, design: .monospaced))
-                        .foregroundColor(isLit ? .white : Color(white: 0.92))
-                        .padding(.top, 2.5)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 0)
-
-                    // Center QWERTY shortcut badge or Action Icon
-                    ZStack {
-                        if item.actionType == .qwerty, let step = item.qwertySteps.first {
-                            let modPrefix = (step.cmd ? "⌘" : "") + (step.shift ? "⇧" : "") + (step.alt ? "⌥" : "") + (step.ctrl ? "⌃" : "")
-                            let keyDisp: String = {
-                                switch step.key.lowercased() {
-                                case "space": return "␣"
-                                case "return", "enter": return "↵"
-                                case "escape", "esc": return "ESC"
-                                case "tab": return "⇥"
-                                case "delete", "backspace": return "⌫"
-                                case "up": return "↑"
-                                case "down": return "↓"
-                                case "left": return "←"
-                                case "right": return "→"
-                                default: return step.key.uppercased()
-                                }
-                            }()
-                            Text(modPrefix + keyDisp)
-                                .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
-                                .foregroundColor(.black)
-                                .lineLimit(1)
-                                .padding(.horizontal, 3.5)
-                                .padding(.vertical, 1.5)
-                                .background(Color(red: 0.98, green: 0.78, blue: 0.25))
-                                .clipShape(RoundedRectangle(cornerRadius: 3))
-                        } else {
-                            Circle()
-                                .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
-                                .frame(width: 14, height: 14)
-
+                // Corner indicators live outside the text column so they can never overlap labels
+                VStack {
+                    HStack(alignment: .top) {
+                        if item.actionType != .passthrough && item.actionType != .qwerty {
                             Image(systemName: actionIconName(item.actionType))
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(isLit ? .white : Color(white: 0.80))
+                                .font(.system(size: 8, weight: .medium))
+                                .foregroundColor(Color(white: 0.50))
+                        }
+                        Spacer(minLength: 0)
+                        if isLit {
+                            Circle()
+                                .fill(color)
+                                .frame(width: 6, height: 6)
                         }
                     }
-
                     Spacer(minLength: 0)
-
-                    Text("N\(item.number)")
-                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                        .foregroundColor(isLit ? .white.opacity(0.95) : (isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76) : Color(white: 0.70)))
-                        .padding(.bottom, 2.5)
                 }
+                .padding(4)
+
+                VStack(spacing: 1) {
+                    Text(item.customName.isEmpty ? item.label : item.customName)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color(white: 0.94))
+
+                    if item.actionType == .qwerty, let step = item.qwertySteps.first {
+                        let modPrefix = (step.cmd ? "⌘" : "") + (step.shift ? "⇧" : "") + (step.alt ? "⌥" : "") + (step.ctrl ? "⌃" : "")
+                        let keyDisp: String = {
+                            switch step.key.lowercased() {
+                            case "space": return "␣"
+                            case "return", "enter": return "↵"
+                            case "escape", "esc": return "esc"
+                            case "tab": return "⇥"
+                            case "delete", "backspace": return "⌫"
+                            case "up": return "↑"
+                            case "down": return "↓"
+                            case "left": return "←"
+                            case "right": return "→"
+                            default: return step.key.uppercased()
+                            }
+                        }()
+                        Text(modPrefix + keyDisp)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(Color(white: 0.88))
+                            .padding(.horizontal, 4)
+                            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    } else {
+                        Text("\(item.number)")
+                            .font(.system(size: 10, weight: .regular).monospacedDigit())
+                            .foregroundColor(Color(white: 0.50))
+                    }
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .padding(.horizontal, 6)
+                .padding(.top, 7)
             }
             .frame(width: keyWidth, height: keyHeight)
-            .scaleEffect((item.isPressed && !reduceMotion) ? 0.93 : ((isHovered && !reduceMotion) ? 1.04 : 1.0))
-            .offset(y: (item.isPressed && !reduceMotion) ? 1.5 : 0)
-            .animation(reduceMotion ? nil : .spring(response: 0.18, dampingFraction: 0.65), value: isHovered)
-            .animation(reduceMotion ? nil : .spring(response: 0.15, dampingFraction: 0.6), value: item.isPressed)
+            .scaleEffect((item.isPressed && !reduceMotion) ? 0.97 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: item.isPressed)
+            .animation(.easeOut(duration: 0.12), value: isHovered)
             .onHover { hovering in
                 isHovered = hovering
             }
@@ -8414,14 +8591,41 @@ struct HardwareKeyCap: View, Equatable {
 
     private func actionIconName(_ type: ActionType) -> String {
         switch type {
-        case .passthrough: return "plus"
+        case .passthrough: return "pianokeys"
         case .qwerty: return "command"
         case .osc: return "antenna.radiowaves.left.and.right"
         case .applescript: return "applescript"
         case .msc: return "dot.radiowaves.left.and.right"
-        case .artnet: return "lightbulb.fill"
-        case .sacn: return "sparkles"
+        case .artnet: return "lightbulb"
+        case .sacn: return "wave.3.right"
         }
+    }
+}
+
+/// Hosts a key cap and observes only that key's LED cell, so light-show frames
+/// redraw individual keys instead of the whole console.
+struct LiveLEDKeyCap: View {
+    let cell: LEDCell
+    let item: ControlItem
+    let isSelected: Bool
+    let sectionBorder: Color
+    var keyWidth: CGFloat = 52
+    var keyHeight: CGFloat = 45
+    let onTap: () -> Void
+
+    var body: some View {
+        let velocity = cell.velocity
+        HardwareKeyCap(
+            item: item,
+            isSelected: isSelected,
+            color: BitchBoyHardwareColor.color(for: velocity),
+            sectionBorder: sectionBorder,
+            keyWidth: keyWidth,
+            keyHeight: keyHeight,
+            ledVelocity: velocity,
+            onTap: onTap
+        )
+        .equatable()
     }
 }
 
@@ -8435,6 +8639,7 @@ struct HardwareVerticalFader: View, Equatable {
 
     @State private var isDragging: Bool = false
     @State private var lastSentVal: UInt8? = nil
+    @State private var dragValue: UInt8? = nil
 
     static func == (lhs: HardwareVerticalFader, rhs: HardwareVerticalFader) -> Bool {
         return lhs.item.number == rhs.item.number &&
@@ -8444,155 +8649,98 @@ struct HardwareVerticalFader: View, Equatable {
                lhs.faderHeight == rhs.faderHeight
     }
 
+    /// While dragging, the control renders its own value so it tracks the mouse at full
+    /// frame rate; the engine only pushes values into the shared UI ~20x per second.
+    private var shownValue: UInt8 { dragValue ?? item.liveValue }
+
+    /// Keep showing the dragged value briefly after release, until the engine's
+    /// batched UI flush (≈50 ms) has caught up, so the control doesn't snap back.
+    private func releaseDragValue() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            if !isDragging { dragValue = nil }
+        }
+    }
+
     private var dbReadout: String {
-        if item.liveValue == 0 { return "-∞ dB" }
-        if item.liveValue >= 126 { return "+6.0 dB" }
-        let ratio = Double(item.liveValue) / 100.0
+        if shownValue == 0 { return "-∞ dB" }
+        if shownValue >= 126 { return "+6.0 dB" }
+        let ratio = Double(shownValue) / 100.0
         let db = 20.0 * log10(max(0.01, ratio))
         return String(format: "%+.1f dB", min(6.0, db))
     }
 
     var body: some View {
-        VStack(spacing: 3) {
-            // Channel Header: Label & Live dB Readout
+        VStack(spacing: 4) {
+            // Channel header: label and live dB readout
             VStack(spacing: 1) {
                 Text(item.label)
-                    .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
-                    .foregroundColor(isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76) : Color(white: 0.90))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(isSelected ? Color.accentColor : Color(white: 0.90))
 
                 Text(dbReadout)
-                    .font(.system(size: 8, weight: .bold, design: .monospaced))
-                    .foregroundColor(isSelected ? Color(red: 0.38, green: 0.94, blue: 0.78) : Color(white: 0.55))
+                    .font(.system(size: 11, weight: .regular).monospacedDigit())
+                    .foregroundColor(Color(white: 0.50))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
             .frame(width: faderWidth - 4)
-            .padding(.vertical, 2)
-            .background(isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76).opacity(0.18) : Color.white.opacity(0.04))
-            .clipShape(RoundedRectangle(cornerRadius: 3.5))
+            .padding(.top, 2)
 
-            // Precision Fader Track with Decibel Markings & VU Level Ladder
+            // Fader track with scale
             GeometryReader { geo in
                 let slotHeight = max(30, geo.size.height)
                 let capHeight: CGFloat = 20
                 let travel = max(10, slotHeight - capHeight)
-                let normalizedVal = CGFloat(item.liveValue) / 127.0
+                let normalizedVal = CGFloat(shownValue) / 127.0
                 let capOffsetFromTop = (1.0 - normalizedVal) * travel
 
                 HStack(spacing: 2) {
-                    // Left Decibel Scale Markings
+                    // Scale markings
                     VStack(alignment: .trailing, spacing: 0) {
-                        Text("+6").font(.system(size: 6.5, weight: .bold, design: .monospaced)).foregroundColor(Color(white: 0.70))
-                        Spacer()
-                        HStack(spacing: 1) {
-                            Text("0").font(.system(size: 7, weight: .heavy, design: .monospaced)).foregroundColor(Color(red: 0.22, green: 0.96, blue: 0.76))
-                            Rectangle().fill(Color(red: 0.22, green: 0.96, blue: 0.76)).frame(width: 3.5, height: 1)
+                        ForEach(["+6", "0", "-6", "-12", "-24", "-∞"], id: \.self) { mark in
+                            if mark != "+6" { Spacer(minLength: 0) }
+                            Text(mark)
+                                .font(.system(size: 10, weight: mark == "0" ? .semibold : .regular).monospacedDigit())
+                                .foregroundColor(Color(white: mark == "0" ? 0.70 : 0.38))
                         }
-                        Spacer()
-                        Text("-6").font(.system(size: 6.5, weight: .bold, design: .monospaced)).foregroundColor(Color(white: 0.65))
-                        Spacer()
-                        Text("-12").font(.system(size: 6.5, weight: .bold, design: .monospaced)).foregroundColor(Color(white: 0.65))
-                        Spacer()
-                        Text("-24").font(.system(size: 6.5, weight: .bold, design: .monospaced)).foregroundColor(Color(white: 0.60))
-                        Spacer()
-                        Text("-∞").font(.system(size: 7, weight: .heavy, design: .monospaced)).foregroundColor(Color(white: 0.70))
                     }
-                    .frame(width: 13)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: 17)
                     .padding(.vertical, 6)
 
-                    // Recessed Center Track Slot with Level / VU Fill & Full-Throw Cap
                     ZStack(alignment: .top) {
-                        // Recessed dark well
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color(red: 0.02, green: 0.03, blue: 0.04), Color(red: 0.05, green: 0.06, blue: 0.08)],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: 7, height: slotHeight)
-                            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.white.opacity(0.16), lineWidth: 0.8))
+                        // Track
+                        Capsule()
+                            .fill(Color.white.opacity(0.08))
+                            .frame(width: 4, height: slotHeight)
 
-                        // Active Glowing Level Bar rising from bottom
+                        // Level fill rising from bottom
                         VStack {
-                            Spacer()
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            Color(red: 0.98, green: 0.35, blue: 0.35),
-                                            Color(red: 0.96, green: 0.76, blue: 0.18),
-                                            Color(red: 0.22, green: 0.96, blue: 0.65)
-                                        ],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                                .frame(width: 3.5, height: max(0, normalizedVal * (slotHeight - 4)))
-                                .padding(.bottom, 2)
-                                .opacity(0.85)
+                            Spacer(minLength: 0)
+                            Capsule()
+                                .fill(isSelected ? Color.accentColor : Color(white: 0.55))
+                                .frame(width: 4, height: max(0, normalizedVal * slotHeight))
                         }
-                        .frame(width: 7, height: slotHeight)
+                        .frame(width: 4, height: slotHeight)
 
-                        // Studio Aluminum Fader Cap (Goes all the way up to top edge at 127)
+                        // Fader cap
                         ZStack {
-                            // Cap outer body with metallic chamfer
-                            RoundedRectangle(cornerRadius: 3.5)
-                                .fill(
-                                    LinearGradient(
-                                        colors: isSelected
-                                            ? [Color(red: 0.32, green: 0.37, blue: 0.40), Color(red: 0.17, green: 0.19, blue: 0.22)]
-                                            : [Color(red: 0.26, green: 0.28, blue: 0.31), Color(red: 0.13, green: 0.14, blue: 0.16)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                                .frame(width: 26, height: capHeight)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 3.5)
-                                        .stroke(
-                                            isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76) : Color.white.opacity(0.35),
-                                            lineWidth: isSelected ? 1.5 : 0.8
-                                        )
-                                )
-                                .shadow(color: .black.opacity(0.8), radius: 3, x: 0, y: 2)
-
-                            // Horizontal finger grip ribs
-                            VStack(spacing: 2.5) {
-                                Rectangle().fill(Color.white.opacity(0.20)).frame(width: 16, height: 1)
-                                Rectangle().fill(Color.white.opacity(0.20)).frame(width: 16, height: 1)
-                            }
-
-                            // Center high-contrast index line
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color(white: isDragging ? 0.95 : 0.86))
+                                .shadow(color: .black.opacity(0.35), radius: 2, x: 0, y: 1)
                             Rectangle()
-                                .fill(
-                                    isSelected
-                                        ? Color(red: 0.22, green: 0.96, blue: 0.76)
-                                        : Color(red: 0.98, green: 0.52, blue: 0.44)
-                                )
-                                .frame(width: 20, height: 2)
-                                .shadow(color: isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76) : Color(red: 0.98, green: 0.52, blue: 0.44), radius: 2)
+                                .fill(Color(white: 0.35))
+                                .frame(width: 14, height: 1)
                         }
-                        .frame(width: 26, height: capHeight)
+                        .frame(width: 24, height: capHeight)
                         .offset(y: capOffsetFromTop)
                     }
                     .frame(width: 26, height: slotHeight)
 
-                    // Right side tick marks
-                    VStack(alignment: .leading, spacing: 0) {
-                        Rectangle().fill(Color.white.opacity(0.25)).frame(width: 3, height: 1)
-                        Spacer()
-                        Rectangle().fill(Color(red: 0.22, green: 0.96, blue: 0.76)).frame(width: 4.5, height: 1.2)
-                        Spacer()
-                        Rectangle().fill(Color.white.opacity(0.20)).frame(width: 3, height: 1)
-                        Spacer()
-                        Rectangle().fill(Color.white.opacity(0.18)).frame(width: 3, height: 1)
-                        Spacer()
-                        Rectangle().fill(Color.white.opacity(0.15)).frame(width: 3, height: 1)
-                        Spacer()
-                        Rectangle().fill(Color.white.opacity(0.20)).frame(width: 3, height: 1)
-                    }
-                    .frame(width: 5)
-                    .padding(.vertical, 6)
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .contentShape(Rectangle())
@@ -8607,45 +8755,44 @@ struct HardwareVerticalFader: View, Equatable {
                             let clampedY = min(max(0, gesture.location.y - (capHeight / 2)), travel)
                             let fraction = travel > 0 ? (1.0 - (clampedY / travel)) : 0
                             let newVal: UInt8 = clampedY <= 0.5 ? 127 : (clampedY >= travel - 0.5 ? 0 : UInt8(min(127, max(0, Int(round(fraction * 127.0))))))
-                            if newVal != lastSentVal && newVal != item.liveValue {
+                            if newVal != lastSentVal && newVal != shownValue {
                                 lastSentVal = newVal
+                                dragValue = newVal
                                 onValueChange(newVal)
                             }
                         }
                         .onEnded { _ in
                             isDragging = false
                             lastSentVal = nil
+                            releaseDragValue()
                         }
                 )
             }
-            .frame(width: faderWidth, height: max(60, faderHeight - 48))
+            .frame(width: faderWidth, height: max(60, faderHeight - 62))
 
-            // Channel Footer (CC identifier & integer readout)
-            HStack(spacing: 2) {
+            // Footer: CC number and value
+            HStack(spacing: 3) {
                 Text("CC\(item.number)")
-                    .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
-                    .foregroundColor(Color(red: 0.96, green: 0.78, blue: 0.38))
-
-                Text("\(item.liveValue)")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.65))
+                    .foregroundColor(Color(white: 0.45))
+                Text("\(shownValue)")
+                    .foregroundColor(Color(white: 0.85))
             }
-            .padding(.vertical, 1.5)
-            .padding(.horizontal, 3)
-            .background(Color.black.opacity(0.45))
-            .clipShape(RoundedRectangle(cornerRadius: 3))
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.bottom, 2)
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 1)
         .frame(width: faderWidth, height: faderHeight)
-        .background(isSelected ? Color.white.opacity(0.06) : Color.black.opacity(0.18))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .background(Color.white.opacity(isSelected ? 0.06 : 0.025))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76).opacity(0.65) : Color.white.opacity(0.06), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isSelected ? Color.accentColor.opacity(0.6) : Color.white.opacity(0.05), lineWidth: 1)
         )
         .onTapGesture(count: 2) {
-            if item.liveValue == 100 {
+            if shownValue == 100 {
                 onValueChange(0)
             } else {
                 onValueChange(100)
@@ -8655,16 +8802,16 @@ struct HardwareVerticalFader: View, Equatable {
             NSApp.keyWindow?.makeFirstResponder(nil)
             onSelect()
         }
-        .help("\(item.label) CC\(item.number): \(item.liveValue) (\(dbReadout)) - Double-click for Unity (100) / 0")
+        .help("\(item.label) CC\(item.number): \(shownValue) (\(dbReadout)) - Double-click for Unity (100) / 0")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(item.label), Control Change \(item.number)")
-        .accessibilityValue("\(item.liveValue) out of 127, \(dbReadout)")
+        .accessibilityValue("\(shownValue) out of 127, \(dbReadout)")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment:
-                onValueChange(min(127, item.liveValue + 1))
+                onValueChange(min(127, shownValue + 1))
             case .decrement:
-                onValueChange(item.liveValue > 0 ? item.liveValue - 1 : 0)
+                onValueChange(shownValue > 0 ? shownValue - 1 : 0)
             @unknown default:
                 break
             }
@@ -8686,6 +8833,7 @@ struct HardwareHorizontalFader: View, Equatable {
 
     @State private var isDragging: Bool = false
     @State private var lastSentVal: UInt8? = nil
+    @State private var dragValue: UInt8? = nil
 
     static func == (lhs: HardwareHorizontalFader, rhs: HardwareHorizontalFader) -> Bool {
         return lhs.item.number == rhs.item.number &&
@@ -8693,97 +8841,52 @@ struct HardwareHorizontalFader: View, Equatable {
                lhs.isSelected == rhs.isSelected
     }
 
+    /// While dragging, the control renders its own value so it tracks the mouse at full
+    /// frame rate; the engine only pushes values into the shared UI ~20x per second.
+    private var shownValue: UInt8 { dragValue ?? item.liveValue }
+
+    /// Keep showing the dragged value briefly after release, until the engine's
+    /// batched UI flush (≈50 ms) has caught up, so the control doesn't snap back.
+    private func releaseDragValue() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            if !isDragging { dragValue = nil }
+        }
+    }
+
     var body: some View {
         HStack(spacing: 8) {
-            // Channel Header Label (Matching Vertical Fader styling)
             Text(item.label)
-                .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
-                .foregroundColor(isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76) : Color(white: 0.90))
-                .frame(width: 32, height: 22)
-                .background(isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76).opacity(0.18) : Color.white.opacity(0.04))
-                .clipShape(RoundedRectangle(cornerRadius: 3.5))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(isSelected ? Color.accentColor : Color(white: 0.90))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(width: 34, height: 22)
 
-            // Precision Horizontal Track with Level Meter & Matching Brushed Aluminum Cap
             GeometryReader { geo in
                 let trackWidth = max(30, geo.size.width)
                 let capWidth: CGFloat = 20
-                let capHeight: CGFloat = 26
+                let capHeight: CGFloat = 22
                 let travel = max(10, trackWidth - capWidth)
-                let normalizedVal = CGFloat(item.liveValue) / 127.0
+                let normalizedVal = CGFloat(shownValue) / 127.0
                 let capOffsetFromLeft = normalizedVal * travel
 
                 ZStack(alignment: .leading) {
-                    // Recessed dark well track
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(red: 0.02, green: 0.03, blue: 0.04), Color(red: 0.05, green: 0.06, blue: 0.08)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .frame(width: trackWidth, height: 7)
-                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.white.opacity(0.16), lineWidth: 0.8))
+                    Capsule()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(width: trackWidth, height: 4)
 
-                    // Active glowing level meter extending from left
-                    HStack {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 0.22, green: 0.96, blue: 0.65),
-                                        Color(red: 0.96, green: 0.76, blue: 0.18),
-                                        Color(red: 0.98, green: 0.35, blue: 0.35)
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(0, normalizedVal * (trackWidth - 4)), height: 3.5)
-                            .padding(.leading, 2)
-                            .opacity(0.85)
-                        Spacer(minLength: 0)
-                    }
-                    .frame(width: trackWidth, height: 7)
+                    Capsule()
+                        .fill(isSelected ? Color.accentColor : Color(white: 0.55))
+                        .frame(width: max(0, normalizedVal * trackWidth), height: 4)
 
-                    // Studio Aluminum Fader Cap (Exact same theme as Vertical Fader)
                     ZStack {
-                        // Cap outer body with metallic chamfer
-                        RoundedRectangle(cornerRadius: 3.5)
-                            .fill(
-                                LinearGradient(
-                                    colors: isSelected
-                                        ? [Color(red: 0.32, green: 0.37, blue: 0.40), Color(red: 0.17, green: 0.19, blue: 0.22)]
-                                        : [Color(red: 0.26, green: 0.28, blue: 0.31), Color(red: 0.13, green: 0.14, blue: 0.16)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .frame(width: capWidth, height: capHeight)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 3.5)
-                                    .stroke(
-                                        isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76) : Color.white.opacity(0.35),
-                                        lineWidth: isSelected ? 1.5 : 0.8
-                                    )
-                            )
-                            .shadow(color: .black.opacity(0.8), radius: 3, x: 0, y: 2)
-
-                        // Vertical finger grip ribs (perpendicular to throw direction)
-                        HStack(spacing: 2.5) {
-                            Rectangle().fill(Color.white.opacity(0.20)).frame(width: 1, height: 16)
-                            Rectangle().fill(Color.white.opacity(0.20)).frame(width: 1, height: 16)
-                        }
-
-                        // Center high-contrast index line
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color(white: isDragging ? 0.95 : 0.86))
+                            .shadow(color: .black.opacity(0.35), radius: 2, x: 0, y: 1)
                         Rectangle()
-                            .fill(
-                                isSelected
-                                    ? Color(red: 0.22, green: 0.96, blue: 0.76)
-                                    : Color(red: 0.98, green: 0.52, blue: 0.44)
-                            )
-                            .frame(width: 2, height: 20)
-                            .shadow(color: isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76) : Color(red: 0.98, green: 0.52, blue: 0.44), radius: 2)
+                            .fill(Color(white: 0.35))
+                            .frame(width: 1, height: 12)
                     }
                     .frame(width: capWidth, height: capHeight)
                     .offset(x: capOffsetFromLeft)
@@ -8801,42 +8904,39 @@ struct HardwareHorizontalFader: View, Equatable {
                             let clampedX = min(max(0, gesture.location.x - (capWidth / 2)), travel)
                             let fraction = travel > 0 ? (clampedX / travel) : 0
                             let newVal: UInt8 = clampedX >= travel - 0.5 ? 127 : (clampedX <= 0.5 ? 0 : UInt8(min(127, max(0, Int(round(fraction * 127.0))))))
-                            if newVal != lastSentVal && newVal != item.liveValue {
+                            if newVal != lastSentVal && newVal != shownValue {
                                 lastSentVal = newVal
+                                dragValue = newVal
                                 onValueChange(newVal)
                             }
                         }
                         .onEnded { _ in
                             isDragging = false
                             lastSentVal = nil
+                            releaseDragValue()
                         }
                 )
             }
             .frame(height: 28)
 
-            // Channel Footer Badge (Matching Vertical Fader styling)
-            HStack(spacing: 2) {
+            HStack(spacing: 3) {
                 Text("CC\(item.number)")
-                    .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
-                    .foregroundColor(Color(red: 0.96, green: 0.78, blue: 0.38))
-
-                Text("\(item.liveValue)")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.65))
+                    .foregroundColor(Color(white: 0.45))
+                Text("\(shownValue)")
+                    .foregroundColor(Color(white: 0.85))
             }
-            .padding(.vertical, 1.5)
-            .padding(.horizontal, 4)
-            .background(Color.black.opacity(0.45))
-            .clipShape(RoundedRectangle(cornerRadius: 3))
-            .frame(width: 48, alignment: .trailing)
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(width: 52, alignment: .trailing)
         }
         .padding(.vertical, 2)
-        .padding(.horizontal, 4)
-        .background(isSelected ? Color.white.opacity(0.06) : Color.black.opacity(0.18))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .padding(.horizontal, 6)
+        .background(Color.white.opacity(isSelected ? 0.06 : 0.025))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76).opacity(0.65) : Color.white.opacity(0.06), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isSelected ? Color.accentColor.opacity(0.6) : Color.white.opacity(0.05), lineWidth: 1)
         )
         .onTapGesture(count: 2) {
             onValueChange(0)
@@ -8845,16 +8945,16 @@ struct HardwareHorizontalFader: View, Equatable {
             NSApp.keyWindow?.makeFirstResponder(nil)
             onSelect()
         }
-        .help("\(item.label) CC\(item.number): \(item.liveValue) (Double-click to reset 0)")
+        .help("\(item.label) CC\(item.number): \(shownValue) (Double-click to reset 0)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(item.label), Control Change \(item.number)")
-        .accessibilityValue("\(item.liveValue) out of 127")
+        .accessibilityValue("\(shownValue) out of 127")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment:
-                onValueChange(min(127, item.liveValue + 1))
+                onValueChange(min(127, shownValue + 1))
             case .decrement:
-                onValueChange(item.liveValue > 0 ? item.liveValue - 1 : 0)
+                onValueChange(shownValue > 0 ? shownValue - 1 : 0)
             @unknown default:
                 break
             }
@@ -8878,6 +8978,9 @@ struct HardwareKnob: View, Equatable {
     let onValueChange: (UInt8) -> Void
 
     @State private var dragInitialValue: Double? = nil
+    @State private var dragValue: UInt8? = nil
+
+    private var isDragging: Bool { dragInitialValue != nil }
 
     static func == (lhs: HardwareKnob, rhs: HardwareKnob) -> Bool {
         return lhs.item.number == rhs.item.number &&
@@ -8885,61 +8988,83 @@ struct HardwareKnob: View, Equatable {
                lhs.isSelected == rhs.isSelected
     }
 
-    var body: some View {
-        VStack(spacing: 3) {
-            ZStack {
-                // Dial body with metallic rim
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [Color(white: 0.22), Color(white: 0.10)],
-                            center: .center,
-                            startRadius: 2,
-                            endRadius: 16
-                        )
-                    )
-                    .frame(width: 38, height: 38)
-                    .overlay(
-                        Circle().stroke(isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76) : Color.white.opacity(0.2), lineWidth: isSelected ? 1.8 : 1.0)
-                    )
-                    .shadow(color: isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76).opacity(0.5) : .black.opacity(0.6), radius: 3)
+    /// While dragging, the control renders its own value so it tracks the mouse at full
+    /// frame rate; the engine only pushes values into the shared UI ~20x per second.
+    private var shownValue: UInt8 { dragValue ?? item.liveValue }
 
-                // Indicator line
-                Rectangle()
-                    .fill(Color(white: 0.98))
-                    .frame(width: 2, height: 10)
-                    .offset(y: -7)
-                    .rotationEffect(.degrees(Double(item.liveValue) / 127.0 * 270.0 - 135.0))
+    /// Keep showing the dragged value briefly after release, until the engine's
+    /// batched UI flush (≈50 ms) has caught up, so the control doesn't snap back.
+    private func releaseDragValue() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            if !isDragging { dragValue = nil }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ZStack {
+                // Value arc (270° sweep)
+                Circle()
+                    .trim(from: 0, to: 0.75)
+                    .stroke(Color.white.opacity(0.08), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                    .frame(width: 40, height: 40)
+                Circle()
+                    .trim(from: 0, to: 0.75 * CGFloat(shownValue) / 127.0)
+                    .stroke(isSelected ? Color.accentColor : Color(white: 0.60), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                    .frame(width: 40, height: 40)
+
+                // Dial body
+                Circle()
+                    .fill(Color(white: 0.20))
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.35), radius: 2, x: 0, y: 1)
+                    .frame(width: 30, height: 30)
+
+                // Indicator
+                Capsule()
+                    .fill(Color(white: 0.92))
+                    .frame(width: 2, height: 8)
+                    .offset(y: -9)
+                    .rotationEffect(.degrees(Double(shownValue) / 127.0 * 270.0 - 135.0))
             }
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { gesture in
                         if dragInitialValue == nil {
                             onSelect()
                             NSApp.keyWindow?.makeFirstResponder(nil)
-                            dragInitialValue = Double(item.liveValue) / 127.0
+                            dragInitialValue = Double(shownValue) / 127.0
                         }
-                        let start = dragInitialValue ?? (Double(item.liveValue) / 127.0)
+                        let start = dragInitialValue ?? (Double(shownValue) / 127.0)
                         let delta = -Double(gesture.translation.height) / 140.0
                         let clamped = min(max(0.0, start + delta), 1.0)
                         let newVal = UInt8(round(clamped * 127.0))
-                        if newVal != item.liveValue {
+                        if newVal != shownValue {
+                            dragValue = newVal
                             onValueChange(newVal)
                         }
                     }
                     .onEnded { _ in
                         dragInitialValue = nil
+                        releaseDragValue()
                     }
             )
 
             HStack(spacing: 3) {
                 Text(item.label)
-                    .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
-                    .foregroundColor(isSelected ? Color(red: 0.22, green: 0.96, blue: 0.76) : Color(red: 0.45, green: 0.88, blue: 0.75))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(isSelected ? Color.accentColor : Color(white: 0.88))
                 Text("CC\(item.number)")
-                    .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
-                    .foregroundColor(Color(red: 0.96, green: 0.78, blue: 0.38))
+                    .font(.system(size: 11, weight: .regular).monospacedDigit())
+                    .foregroundColor(Color(white: 0.45))
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
         }
         .frame(width: 58)
         .padding(2)
@@ -8950,16 +9075,16 @@ struct HardwareKnob: View, Equatable {
             NSApp.keyWindow?.makeFirstResponder(nil)
             onSelect()
         }
-        .help("\(item.label) CC\(item.number): \(item.liveValue) (Double-click to center 64)")
+        .help("\(item.label) CC\(item.number): \(shownValue) (Double-click to center 64)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(item.label), Control Change \(item.number)")
-        .accessibilityValue("\(item.liveValue) out of 127")
+        .accessibilityValue("\(shownValue) out of 127")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment:
-                onValueChange(min(127, item.liveValue + 1))
+                onValueChange(min(127, shownValue + 1))
             case .decrement:
-                onValueChange(item.liveValue > 0 ? item.liveValue - 1 : 0)
+                onValueChange(shownValue > 0 ? shownValue - 1 : 0)
             @unknown default:
                 break
             }
@@ -9066,19 +9191,19 @@ struct ModuleSlotDropDelegate: DropDelegate {
     let targetModule: StudioModuleID
     let engine: BitchBoyEngine
 
+    func validateDrop(info: DropInfo) -> Bool {
+        engine.draggingModule != nil
+    }
+
     func performDrop(info: DropInfo) -> Bool {
-        guard !targetModule.isHardwareModule else { return false }
-        if let dragged = engine.draggingModule, dragged != targetModule, !dragged.isHardwareModule {
-            engine.swapModules(dragged, targetModule)
-        }
-        engine.draggingModule = nil
+        engine.commitModuleDrag()
         return true
     }
 
+    // Cards slide out of the way as the dragged module passes over them.
     func dropEntered(info: DropInfo) {
-        guard !targetModule.isHardwareModule else { return }
-        guard let dragged = engine.draggingModule, dragged != targetModule, !dragged.isHardwareModule else { return }
-        engine.swapModules(dragged, targetModule)
+        guard let dragged = engine.draggingModule else { return }
+        engine.reorderModuleLive(dragged, onto: targetModule)
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
@@ -9090,11 +9215,18 @@ struct ZoneDropDelegate: DropDelegate {
     let targetZone: ModuleZone
     let engine: BitchBoyEngine
 
+    func validateDrop(info: DropInfo) -> Bool {
+        engine.draggingModule != nil
+    }
+
     func performDrop(info: DropInfo) -> Bool {
-        if let dragged = engine.draggingModule, !dragged.isHardwareModule {
-            engine.moveModuleToZone(dragged, zone: targetZone)
+        if let dragged = engine.draggingModule, !dragged.isHardwareModule,
+           engine.currentZone(of: dragged) != targetZone {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                engine.moveModuleToZone(dragged, zone: targetZone)
+            }
         }
-        engine.draggingModule = nil
+        engine.commitModuleDrag()
         return true
     }
 
@@ -9168,10 +9300,10 @@ struct ControlMappingEditorView: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.customName.isEmpty ? item.label : item.customName)
-                    .font(.system(size: 15, weight: .bold, design: .monospaced))
+                    .font(.system(size: 15, weight: .medium).monospacedDigit())
                     .foregroundColor(engine.currentTheme.accentPrimary)
                 Text("\(kindTitle(item.kind)) · \(numberTitle(for: item)) · Zone \(item.zone)")
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 12, design: .monospaced))
                     .foregroundColor(.secondary)
             }
             Spacer()
@@ -9243,7 +9375,7 @@ struct ControlMappingEditorView: View {
                 EmptyView()
             case .applescript:
                 TextEditor(text: field(\.appleScript, "Edit AppleScript"))
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.system(size: 13, design: .monospaced))
                     .frame(minHeight: 90)
             case .msc:
                 Picker("MSC Command", selection: mscCommandBinding) {
@@ -9344,7 +9476,7 @@ struct ControlMappingEditorView: View {
                 .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.white.opacity(0.3), lineWidth: 1))
             Stepper(value: value, in: 0...127) {
                 Text("\(value.wrappedValue)")
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.system(size: 13, design: .monospaced))
                     .frame(width: 30, alignment: .trailing)
             }
         }
@@ -9468,7 +9600,6 @@ struct CreatorCardView: View {
                     Circle()
                         .stroke(accentColor.opacity(0.85), lineWidth: 2)
                 )
-                .shadow(color: accentColor.opacity(0.35), radius: 10)
                 .frame(maxWidth: .infinity)
                 .accessibilityLabel("Taylor Fossen squirrel logo")
 
@@ -9479,12 +9610,12 @@ struct CreatorCardView: View {
                     .accessibilityLabel("love")
                 Text("by Taylor Fossen")
             }
-            .font(.system(size: 16, weight: .heavy, design: .monospaced))
+            .font(.system(size: 15, weight: .semibold).monospacedDigit())
 
             if let coffeeURL {
                 Link(destination: coffeeURL) {
                     Label("Buy Me a Coffee", systemImage: "cup.and.saucer.fill")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
                         .background(Capsule().fill(accentColor.opacity(0.22)))
@@ -9494,7 +9625,7 @@ struct CreatorCardView: View {
                 .help("buymeacoffee.com/fossen")
 
                 Text("buymeacoffee.com/fossen")
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 12, design: .monospaced))
                     .foregroundColor(.secondary)
                     .textSelection(.enabled)
             }
@@ -9504,6 +9635,1181 @@ struct CreatorCardView: View {
         }
         .padding(24)
         .frame(width: 408)
+    }
+}
+
+// ============================================================================
+// INTERACTIVE TUTORIAL (LIVE COACH-MARK OVERLAY WITH AUTO-DETECTED TASKS)
+// ============================================================================
+
+/// Collects the on-screen frames of UI elements the tutorial can point at.
+struct TutorialAnchorKey: PreferenceKey {
+    static var defaultValue: [String: Anchor<CGRect>] { [:] }
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        // Later views (e.g. the spotlight overlay) win over earlier ones with the same id.
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+extension View {
+    /// Registers this view as a target the interactive tutorial can highlight.
+    func tutorialAnchor(_ id: String) -> some View {
+        transformAnchorPreference(key: TutorialAnchorKey.self, value: .bounds) { dict, anchor in
+            dict[id] = anchor
+        }
+    }
+}
+
+extension StudioModuleID {
+    var tutorialAnchorID: String { "module.\(rawValue)" }
+}
+
+/// Snapshot of engine state taken when a step begins, so tasks only complete on a real change.
+@MainActor
+struct TutorialBaseline {
+    let selectedIndex: Int
+    let activeSlot: Int
+    let slotNames: [String]
+    let idleVelocities: [UInt8]
+    let activeVelocities: [UInt8]
+    let customNames: [String]
+    let qwertyCount: Int
+    let liveValues: [UInt8]
+    let streamMessage: String
+    let copiedConfig: ControlClipboardData?
+    let redoCount: Int
+    let txCount: Int
+    let fxFrames: [[UInt8]]
+    let detachedCount: Int
+    let theme: ChassisTheme
+    let uiScale: CGFloat
+    let autoFit: Bool
+    let alwaysOnTop: Bool
+
+    init(_ engine: BitchBoyEngine) {
+        selectedIndex = engine.selectedIndex
+        activeSlot = engine.activeSlot
+        slotNames = engine.slots.map(\.name)
+        idleVelocities = engine.controls.map(\.idleVelocity)
+        activeVelocities = engine.controls.map(\.activeVelocity)
+        customNames = engine.controls.map(\.customName)
+        qwertyCount = engine.controls.filter { $0.actionType == .qwerty }.count
+        liveValues = engine.controls.map(\.liveValue)
+        streamMessage = engine.lastStreamMessage
+        copiedConfig = engine.copiedControlConfig
+        redoCount = engine.redoStepsCount
+        txCount = engine.txPacketCount
+        fxFrames = engine.editingCustomFX.frames
+        detachedCount = engine.detachedModules.count
+        theme = engine.currentTheme
+        uiScale = engine.uiScale
+        autoFit = engine.autoFitWindow
+        alwaysOnTop = engine.isWindowAlwaysOnTop
+    }
+}
+
+/// Everything a task needs to check progress or perform its "Show Me" action.
+@MainActor
+struct TutorialContext {
+    let engine: BitchBoyEngine
+    let baseline: TutorialBaseline
+    let done: Set<String>
+    let cardMoved: Bool
+    let inspectorTab: Int
+    let mappingEditorOpen: Bool
+    let setInspectorTab: (Int) -> Void
+    let openMappingEditor: () -> Void
+
+    /// True if any control of the given kind moved since the step began.
+    func controlMoved(_ kind: ControlKind) -> Bool {
+        engine.controls.indices.contains { idx in
+            engine.controls[idx].kind == kind
+                && idx < baseline.liveValues.count
+                && engine.controls[idx].liveValue != baseline.liveValues[idx]
+        }
+    }
+
+    func selectionChanged(into range: Range<Int>) -> Bool {
+        range.contains(engine.selectedIndex) && engine.selectedIndex != baseline.selectedIndex
+    }
+}
+
+struct TutorialTask: Identifiable {
+    var id: String { text }
+    let text: String
+    var target: String? = nil
+    var optional: Bool = false
+    let check: @MainActor (TutorialContext) -> Bool
+    var showMe: (@MainActor (TutorialContext) -> Void)? = nil
+}
+
+struct InteractiveTutorialStep: Identifiable {
+    var id: String { title }
+    let title: String
+    let icon: String
+    let summary: String
+    var target: String? = nil
+    var tasks: [TutorialTask] = []
+    var tips: [String] = []
+}
+
+@MainActor
+enum TutorialScript {
+    /// Spotlights a module (if it isn't already) so its anchor is visible on screen.
+    static func spotlight(_ module: StudioModuleID, _ ctx: TutorialContext) {
+        if ctx.engine.spotlightModule != module {
+            ctx.engine.toggleSpotlightModule(module)
+        }
+    }
+
+    static func closeSpotlight(_ ctx: TutorialContext) {
+        if let mod = ctx.engine.spotlightModule {
+            ctx.engine.toggleSpotlightModule(mod)
+        }
+    }
+
+    /// Standard "open the module, then close it" task pair for expansion modules.
+    static func exploreTasks(_ module: StudioModuleID, openText: String) -> [TutorialTask] {
+        [
+            TutorialTask(
+                text: openText,
+                target: module.tutorialAnchorID,
+                check: { $0.engine.spotlightModule == module },
+                showMe: { spotlight(module, $0) }
+            ),
+            TutorialTask(
+                text: "Close the spotlight when you're done exploring (✕ or ESC)",
+                check: { $0.done.contains(openText) && $0.engine.spotlightModule == nil },
+                showMe: { closeSpotlight($0) }
+            )
+        ]
+    }
+
+    static let steps: [InteractiveTutorialStep] = [
+        InteractiveTutorialStep(
+            title: "Welcome to BitchManager",
+            icon: "hand.wave.fill",
+            summary: "This is a hands-on tour. Each step highlights the real control on screen and gives you small tasks that tick off automatically as you do them. Stuck? Hit SHOW ME and it'll do the step for you.",
+            target: "toolbar.tutorial",
+            tasks: [
+                TutorialTask(text: "Drag this card anywhere to move it out of the way", check: { $0.cardMoved })
+            ],
+            tips: [
+                "The glowing ring shows where to look.",
+                "Minimize the card (—) anytime to use the app freely. Your progress is kept.",
+                "The ⚙ menu adjusts text size, background dimming and auto-advance."
+            ]
+        ),
+        InteractiveTutorialStep(
+            title: "Connection & HW MIDI",
+            icon: "cable.connector",
+            summary: "The status pill shows ONLINE when your BitchBoy is plugged in over USB. Next to it, HW MIDI mutes all hardware MIDI output, which is great when the controller is triggering things in other apps.",
+            target: "toolbar.status",
+            tasks: [
+                TutorialTask(
+                    text: "Mute hardware MIDI (click HW MIDI: ON)",
+                    target: "toolbar.hwMIDI",
+                    check: { !$0.engine.hardwareMIDISendEnabled },
+                    showMe: { $0.engine.hardwareMIDISendEnabled = false }
+                ),
+                TutorialTask(
+                    text: "Turn it back ON",
+                    target: "toolbar.hwMIDI",
+                    check: { $0.done.contains("Mute hardware MIDI (click HW MIDI: ON)") && $0.engine.hardwareMIDISendEnabled },
+                    showMe: { $0.engine.hardwareMIDISendEnabled = true }
+                )
+            ],
+            tips: ["If an UPDATE pill appears, click it to see the newest release."]
+        ),
+        InteractiveTutorialStep(
+            title: "8x4 Key Grid",
+            icon: "square.grid.4x3.fill",
+            summary: "The main 32-pad grid. Each pad shows its name, its LED color, and the MIDI note it sends.",
+            target: StudioModuleID.keyGrid8x4.tutorialAnchorID,
+            tasks: [
+                TutorialTask(
+                    text: "Click a different pad to select it",
+                    check: { $0.selectionChanged(into: 0..<32) },
+                    showMe: { ctx in
+                        ctx.engine.selectedIndices = []
+                        ctx.engine.selectedIndex = ctx.engine.selectedIndex == 9 ? 10 : 9
+                    }
+                ),
+                TutorialTask(
+                    text: "Shift-click another pad to multi-select",
+                    check: { $0.engine.selectedIndices.count >= 2 }
+                ),
+                TutorialTask(
+                    text: "Press a pad on your BitchBoy and watch the RX STREAM update",
+                    optional: true,
+                    check: { $0.engine.lastStreamMessage != $0.baseline.streamMessage }
+                )
+            ],
+            tips: ["Batch mode: with several keys selected, every HUD edit applies to all of them."]
+        ),
+        InteractiveTutorialStep(
+            title: "1x8 Key Strip & 3x3 Keypad",
+            icon: "circle.grid.3x3.fill",
+            summary: "The 8-key strip (S1–S8) and the 9-key keypad (P1–P9) work just like the main grid.",
+            tasks: [
+                TutorialTask(
+                    text: "Select a key on the 1x8 strip",
+                    target: StudioModuleID.keyStrip1x8.tutorialAnchorID,
+                    check: { $0.selectionChanged(into: 32..<40) },
+                    showMe: { ctx in
+                        ctx.engine.selectedIndices = []
+                        ctx.engine.selectedIndex = 32
+                    }
+                ),
+                TutorialTask(
+                    text: "Select a key on the 3x3 keypad",
+                    target: StudioModuleID.keypad3x3.tutorialAnchorID,
+                    check: { $0.done.contains("Select a key on the 1x8 strip") && (40..<49).contains($0.engine.selectedIndex) },
+                    showMe: { ctx in
+                        ctx.engine.selectedIndices = []
+                        ctx.engine.selectedIndex = 44
+                    }
+                )
+            ]
+        ),
+        InteractiveTutorialStep(
+            title: "Faders & Knobs",
+            icon: "slider.vertical.3",
+            summary: "The vertical faders (CC 0–7), horizontal faders (CC 8–11) and rotary knobs (CC 20–27) mirror the hardware and send MIDI CC.",
+            tasks: [
+                TutorialTask(
+                    text: "Drag any vertical fader",
+                    target: StudioModuleID.verticalFaders.tutorialAnchorID,
+                    check: { $0.controlMoved(.vfader) }
+                ),
+                TutorialTask(
+                    text: "Drag a horizontal fader",
+                    target: StudioModuleID.horizontalFaders.tutorialAnchorID,
+                    check: { $0.controlMoved(.hfader) }
+                ),
+                TutorialTask(
+                    text: "Turn a knob (double-click to center it at 64)",
+                    target: StudioModuleID.rotaryKnobs.tutorialAnchorID,
+                    check: { $0.controlMoved(.knob) }
+                )
+            ],
+            tips: ["Double-click a fader to jump between 0 and full."]
+        ),
+        InteractiveTutorialStep(
+            title: "Color Picker // LED HUD",
+            icon: "paintpalette.fill",
+            summary: "The center HUD edits the selected key. IDLE LED is the color at rest, and PRESSED LED is the color while the key is held.",
+            target: "hud",
+            tasks: [
+                TutorialTask(
+                    text: "Step to another control with the < > arrows",
+                    check: { $0.engine.selectedIndex != $0.baseline.selectedIndex },
+                    showMe: { ctx in
+                        ctx.engine.selectedIndices = []
+                        ctx.engine.selectedIndex = min(ctx.engine.selectedIndex + 1, 48)
+                    }
+                ),
+                TutorialTask(
+                    text: "Change the IDLE LED color (slider, VEL box, or click the color name)",
+                    check: { $0.engine.controls.map(\.idleVelocity) != $0.baseline.idleVelocities }
+                ),
+                TutorialTask(
+                    text: "Pick a PRESSED color from the QUICK COLOR PALETTE",
+                    check: { $0.engine.controls.map(\.activeVelocity) != $0.baseline.activeVelocities }
+                ),
+                TutorialTask(
+                    text: "Rename the key by clicking NAME",
+                    optional: true,
+                    check: { $0.engine.controls.map(\.customName) != $0.baseline.customNames }
+                )
+            ],
+            tips: ["FILL 8x4 / 1x8 / 3x3 / ALL 49 paints a whole section with the idle color."]
+        ),
+        InteractiveTutorialStep(
+            title: "QWERTY Key Mapping",
+            icon: "keyboard",
+            summary: "Any key can type a key or shortcut on your Mac, which makes it great for hotkeys in any app.",
+            target: "hud",
+            tasks: [
+                TutorialTask(
+                    text: "Open the QWERTY KEY tab in the HUD",
+                    check: { $0.inspectorTab == 1 },
+                    showMe: { $0.setInspectorTab(1) }
+                ),
+                TutorialTask(
+                    text: "Assign a keyboard key to the selected control",
+                    check: { $0.engine.controls.filter { $0.actionType == .qwerty }.count != $0.baseline.qwertyCount }
+                ),
+                TutorialTask(
+                    text: "Switch back to LED COLORS",
+                    optional: true,
+                    check: { $0.done.contains("Open the QWERTY KEY tab in the HUD") && $0.inspectorTab == 0 },
+                    showMe: { $0.setInspectorTab(0) }
+                )
+            ],
+            tips: ["Toggle ⌘ ⌥ ⌃ ⇧ to build full shortcuts. A yellow dot marks keys in QWERTY mode."]
+        ),
+        InteractiveTutorialStep(
+            title: "Mapping Editor",
+            icon: "slider.horizontal.3",
+            summary: "Every control has a detailed editor covering its feedback mode (momentary/toggle), action type and OSC output.",
+            target: StudioModuleID.keyGrid8x4.tutorialAnchorID,
+            tasks: [
+                TutorialTask(
+                    text: "Right-click any pad → Edit Mapping & Assignment…",
+                    check: { $0.mappingEditorOpen },
+                    showMe: { $0.openMappingEditor() }
+                )
+            ],
+            tips: ["Changes save to the current preset slot automatically."]
+        ),
+        InteractiveTutorialStep(
+            title: "Copy, Paste & Undo",
+            icon: "doc.on.doc",
+            summary: "Copy a control's whole setup and paste it onto others. Deep undo history lets you roll back anything.",
+            target: "toolbar.copyPaste",
+            tasks: [
+                TutorialTask(
+                    text: "COPY the selected control (or ⌘C)",
+                    target: "toolbar.copyPaste",
+                    check: { $0.engine.copiedControlConfig != nil && $0.engine.copiedControlConfig != $0.baseline.copiedConfig },
+                    showMe: { $0.engine.copyControl(index: $0.engine.selectedIndex) }
+                ),
+                TutorialTask(
+                    text: "Select another key and PASTE (or ⌘V)",
+                    target: "toolbar.copyPaste",
+                    check: { $0.done.contains("COPY the selected control (or ⌘C)") && $0.engine.lastUndoActionName.hasPrefix("Paste Config") }
+                ),
+                TutorialTask(
+                    text: "Undo that paste (or ⌘Z)",
+                    target: "toolbar.undo",
+                    check: { $0.engine.redoStepsCount > $0.baseline.redoCount },
+                    showMe: { $0.engine.undo() }
+                )
+            ],
+            tips: ["COLOR (⌥⌘V) in the HUD pastes only the LED color."]
+        ),
+        InteractiveTutorialStep(
+            title: "Memory Slots & Presets",
+            icon: "memorychip.fill",
+            summary: "There are 8 preset slots (A–H). Each stores every key's colors, names and mappings.",
+            target: "toolbar.slot",
+            tasks: [
+                TutorialTask(
+                    text: "Switch to another slot (SLOT menu or MEMORY SLOTS module)",
+                    check: { $0.engine.activeSlot != $0.baseline.activeSlot },
+                    showMe: { ctx in
+                        let count = max(ctx.engine.slots.count, 1)
+                        ctx.engine.selectSlot((ctx.engine.activeSlot + 1) % count)
+                    }
+                ),
+                TutorialTask(
+                    text: "Switch back to your original slot",
+                    check: { $0.done.contains("Switch to another slot (SLOT menu or MEMORY SLOTS module)") && $0.engine.activeSlot == $0.baseline.activeSlot },
+                    showMe: { $0.engine.selectSlot($0.baseline.activeSlot) }
+                ),
+                TutorialTask(
+                    text: "Rename a slot by clicking its name in MEMORY SLOTS",
+                    target: StudioModuleID.memorySlots.tutorialAnchorID,
+                    optional: true,
+                    check: { $0.engine.slots.map(\.name) != $0.baseline.slotNames }
+                )
+            ],
+            tips: ["The SLOT menu also has Clone, Export / Import JSON and Emergency Blackout."]
+        ),
+        InteractiveTutorialStep(
+            title: "MIDI Router",
+            icon: "point.3.connected.trianglepath.dotted",
+            summary: "Choose where BitchBoy's MIDI goes. Select 'BitchBoy Virtual Out' in Ableton, Logic, QLab, Resolume or any synth.",
+            target: StudioModuleID.midiRouter.tutorialAnchorID,
+            tasks: exploreTasks(.midiRouter, openText: "Spotlight the MIDI Router (click its title)") + [
+                TutorialTask(
+                    text: "Send a TEST CHORD and watch the TX OUT STREAM",
+                    optional: true,
+                    check: { $0.engine.txPacketCount > $0.baseline.txCount }
+                )
+            ],
+            tips: ["PANIC OFF stops stuck notes. TRANSPOSE and OUT CHANNEL reshape outgoing MIDI."]
+        ),
+        InteractiveTutorialStep(
+            title: "Hardware MIDI & Mute",
+            icon: "switch.2",
+            summary: "Decide what the controller may do: send MIDI, trigger hotkeys, both, or nothing.",
+            target: StudioModuleID.hardwareMIDIFilter.tutorialAnchorID,
+            tasks: exploreTasks(.hardwareMIDIFilter, openText: "Spotlight Hardware MIDI & Mute"),
+            tips: [
+                "QUICK WORKFLOW PROFILES: HYBRID STUDIO, DAW MIDI ONLY, or HOTKEYS ONLY.",
+                "PANIC MUTE ALL silences everything instantly."
+            ]
+        ),
+        InteractiveTutorialStep(
+            title: "Show Control // OSC Studio",
+            icon: "dot.radiowaves.left.and.right",
+            summary: "Drive show software over the network with OSC, MIDI Show Control, Art-Net and sACN DMX.",
+            target: StudioModuleID.showControl.tutorialAnchorID,
+            tasks: exploreTasks(.showControl, openText: "Spotlight Show Control"),
+            tips: [
+                "One-click presets auto-map for QLab, Resolume Arena and ETC EOS.",
+                "Art-Net / sACN can mirror faders VF1–VF8 to DMX channels 1–8."
+            ]
+        ),
+        InteractiveTutorialStep(
+            title: "Custom FX Studio",
+            icon: "wand.and.stars",
+            summary: "Create your own light shows, either frame by frame or with the procedural lighting synthesizer.",
+            target: StudioModuleID.customFXStudio.tutorialAnchorID,
+            tasks: [
+                TutorialTask(
+                    text: "Spotlight Custom FX Studio",
+                    target: StudioModuleID.customFXStudio.tutorialAnchorID,
+                    check: { $0.engine.spotlightModule == .customFXStudio },
+                    showMe: { spotlight(.customFXStudio, $0) }
+                ),
+                TutorialTask(
+                    text: "Paint a pad on the frame canvas",
+                    target: StudioModuleID.customFXStudio.tutorialAnchorID,
+                    check: { $0.engine.editingCustomFX.frames != $0.baseline.fxFrames }
+                ),
+                TutorialTask(
+                    text: "Close the spotlight",
+                    check: { $0.done.contains("Spotlight Custom FX Studio") && $0.engine.spotlightModule == nil },
+                    showMe: { closeSpotlight($0) }
+                )
+            ],
+            tips: ["Saved shows appear in the FX menu under ★ USER CUSTOM LIGHT SHOWS."]
+        ),
+        InteractiveTutorialStep(
+            title: "Reactive Key FX",
+            icon: "waveform.circle.fill",
+            summary: "Live effects that ripple across the grid every time you press a key.",
+            target: StudioModuleID.reactiveKeyFX.tutorialAnchorID,
+            tasks: [
+                TutorialTask(
+                    text: "Click TEST RIPPLE PULSE",
+                    check: { !$0.engine.activeReactivePulses.isEmpty },
+                    showMe: { $0.engine.triggerRandomDemoReactiveFX() }
+                )
+            ],
+            tips: ["Try MULTI-COLOR vs PRISM RAINBOW, then just play your pads."]
+        ),
+        InteractiveTutorialStep(
+            title: "Lighting FX & LED Cycle",
+            icon: "sparkles",
+            summary: "Built-in animated lighting modes for the whole controller.",
+            target: "toolbar.fx",
+            tasks: [
+                TutorialTask(
+                    text: "Start any effect from the FX menu",
+                    target: "toolbar.fx",
+                    check: { $0.engine.currentFXMode != .staticFX || $0.engine.isPlayingCustomFX }
+                ),
+                TutorialTask(
+                    text: "Stop it with the ■ button",
+                    target: "toolbar.fx",
+                    check: { $0.done.contains("Start any effect from the FX menu") && $0.engine.currentFXMode == .staticFX && !$0.engine.isPlayingCustomFX }
+                ),
+                TutorialTask(
+                    text: "Run an LED CYCLE calibration sweep",
+                    target: "toolbar.ledCycle",
+                    check: { $0.engine.isRainbowRunning },
+                    showMe: { $0.engine.runRainbowWaveRefresh() }
+                )
+            ]
+        ),
+        InteractiveTutorialStep(
+            title: "Protocol Terminal",
+            icon: "apple.terminal.fill",
+            summary: "A live monitor of every MIDI, OSC, DMX and system message going in and out.",
+            target: "toolbar.terminal",
+            tasks: [
+                TutorialTask(
+                    text: "Open the TERMINAL",
+                    target: "toolbar.terminal",
+                    check: { $0.engine.spotlightModule == .terminal },
+                    showMe: { spotlight(.terminal, $0) }
+                ),
+                TutorialTask(
+                    text: "Close it again",
+                    check: { $0.done.contains("Open the TERMINAL") && $0.engine.spotlightModule != .terminal },
+                    showMe: { closeSpotlight($0) }
+                )
+            ],
+            tips: ["Configure receiving ports for OSC / Art-Net / sACN, or inject a mock packet to test."]
+        ),
+        InteractiveTutorialStep(
+            title: "Arranging Modules",
+            icon: "square.grid.2x2.fill",
+            summary: "The workspace is fully customizable. Move, resize or spotlight any module.",
+            target: "toolbar.modules",
+            tasks: [
+                TutorialTask(
+                    text: "Click MODULES to enter rearrange mode",
+                    target: "toolbar.modules",
+                    check: { $0.engine.isRearrangingModules },
+                    showMe: { ctx in if !ctx.engine.isRearrangingModules { ctx.engine.toggleRearrangeModulesMode() } }
+                ),
+                TutorialTask(
+                    text: "Drag a module somewhere new (optional), then click DONE (LOCK)",
+                    target: "toolbar.modules",
+                    check: { $0.done.contains("Click MODULES to enter rearrange mode") && !$0.engine.isRearrangingModules },
+                    showMe: { ctx in if ctx.engine.isRearrangingModules { ctx.engine.toggleRearrangeModulesMode() } }
+                )
+            ],
+            tips: ["Drag the dividers between wings to resize them. Double-click a divider to reset it."]
+        ),
+        InteractiveTutorialStep(
+            title: "Floating Windows",
+            icon: "macwindow.badge.plus",
+            summary: "Pop any module into its own window, which is perfect for a second monitor.",
+            target: "toolbar.popout",
+            tasks: [
+                TutorialTask(
+                    text: "Pop out any module into a floating window",
+                    target: "toolbar.popout",
+                    check: { $0.engine.detachedModules.count > $0.baseline.detachedCount },
+                    showMe: { $0.engine.popOutModuleToWindow(.reactiveKeyFX) }
+                ),
+                TutorialTask(
+                    text: "Dock it back (close the window or choose Dock)",
+                    check: { $0.done.contains("Pop out any module into a floating window") && $0.engine.detachedModules.count <= $0.baseline.detachedCount },
+                    showMe: { $0.engine.dockAllModules() }
+                ),
+                TutorialTask(
+                    text: "Toggle the pin to keep the main window on top",
+                    target: "toolbar.pin",
+                    optional: true,
+                    check: { $0.engine.isWindowAlwaysOnTop != $0.baseline.alwaysOnTop }
+                )
+            ]
+        ),
+        InteractiveTutorialStep(
+            title: "Themes, Sounds & Zoom",
+            icon: "paintbrush.pointed.fill",
+            summary: "Make the console your own.",
+            target: "toolbar.theme",
+            tasks: [
+                TutorialTask(
+                    text: "Pick a new chassis theme from the menu",
+                    target: "toolbar.theme",
+                    check: { $0.engine.currentTheme != $0.baseline.theme }
+                ),
+                TutorialTask(
+                    text: "Zoom the console in or out",
+                    target: "toolbar.zoom",
+                    optional: true,
+                    check: { $0.engine.uiScale != $0.baseline.uiScale || $0.engine.autoFitWindow != $0.baseline.autoFit },
+                    showMe: { $0.engine.zoomOutUI() }
+                )
+            ],
+            tips: ["AUTO-FIT TO WINDOW in the zoom menu scales everything back to fit."]
+        ),
+        InteractiveTutorialStep(
+            title: "You're a BitchBoy Pro!",
+            icon: "checkmark.seal.fill",
+            summary: "You've toured every feature. Pick a preset slot, color some keys, and route MIDI to your favorite app.",
+            target: "toolbar.tutorial",
+            tips: [
+                "Hover over any button to see a tooltip.",
+                "Replay this tour anytime from the TUTORIAL button."
+            ]
+        )
+    ]
+}
+
+/// Brief celebratory burst of hardware-colored particles.
+/// Celebration effect retired in the minimal design; kept as an empty view for existing call sites.
+struct TutorialConfettiBurst: View {
+    var body: some View {
+        EmptyView()
+    }
+}
+
+/// User-adjustable tutorial preferences (persisted).
+enum TutorialPrefs {
+    static let textScaleKey = "BitchBoy_TutorialTextScale_v1"
+    static let dimKey = "BitchBoy_TutorialDim_v1"
+    static let autoAdvanceKey = "BitchBoy_TutorialAutoAdvance_v1"
+    static let textScaleRange: ClosedRange<Double> = 0.85...1.5
+}
+
+/// Invisible view that evaluates task checks against live engine state.
+/// Kept separate so frequent engine updates only re-run this tiny view, never the card or highlight.
+private struct TutorialTaskMonitor: View {
+    let tasks: [TutorialTask]
+    let context: TutorialContext?
+    let onResults: ([Bool]) -> Void
+
+    var body: some View {
+        let results: [Bool] = context.map { ctx in tasks.map { $0.check(ctx) } } ?? tasks.map { _ in false }
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onChange(of: results, initial: true) { _, newValue in onResults(newValue) }
+    }
+}
+
+/// Dim layer + pulsing ring around the current target. Purely visual; clicks pass through.
+private struct TutorialHighlightView: View, Equatable {
+    let rect: CGRect
+    let size: CGSize
+    let accent: Color
+    let label: String
+    let dimBackground: Bool
+    let textScale: Double
+    /// Area the label must never cover (the tutorial card).
+    let avoidRect: CGRect?
+    /// Hide the label while the card is being dragged (its final spot isn't known yet).
+    let hideLabel: Bool
+
+    @State private var pulse = false
+    @State private var labelSize = CGSize(width: 150, height: 24)
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rect == rhs.rect && lhs.size == rhs.size && lhs.accent == rhs.accent
+            && lhs.label == rhs.label && lhs.dimBackground == rhs.dimBackground && lhs.textScale == rhs.textScale
+            && lhs.avoidRect == rhs.avoidRect && lhs.hideLabel == rhs.hideLabel
+    }
+
+    /// Where the label goes relative to the target, plus the direction it bounces (away from the target).
+    private struct LabelPlacement {
+        let center: CGPoint
+        let bounce: CGSize
+        let pointsDown: Bool
+    }
+
+    /// Tries above, below, right, then left of the target and returns the first spot that stays
+    /// on screen and doesn't touch the target ring or the tutorial card. Returns nil if none fit.
+    private func labelPlacement(for ring: CGRect) -> LabelPlacement? {
+        let w = labelSize.width, h = labelSize.height
+        let gap: CGFloat = 10
+        let bounce: CGFloat = 4
+        let margin: CGFloat = 6
+        let bounds = CGRect(origin: .zero, size: size).insetBy(dx: margin, dy: margin)
+        // Keep clear of the outer pulse ring and the bounce travel.
+        let keepOut = ring.insetBy(dx: -(gap - 2), dy: -(gap - 2))
+
+        func clampX(_ x: CGFloat) -> CGFloat { min(max(x, bounds.minX + w / 2), max(bounds.minX + w / 2, bounds.maxX - w / 2)) }
+        func clampY(_ y: CGFloat) -> CGFloat { min(max(y, bounds.minY + h / 2), max(bounds.minY + h / 2, bounds.maxY - h / 2)) }
+
+        let candidates: [LabelPlacement] = [
+            LabelPlacement(center: CGPoint(x: clampX(ring.midX), y: ring.minY - gap - bounce - h / 2), bounce: CGSize(width: 0, height: -bounce), pointsDown: true),
+            LabelPlacement(center: CGPoint(x: clampX(ring.midX), y: ring.maxY + gap + bounce + h / 2), bounce: CGSize(width: 0, height: bounce), pointsDown: false),
+            LabelPlacement(center: CGPoint(x: ring.maxX + gap + bounce + w / 2, y: clampY(ring.midY)), bounce: CGSize(width: bounce, height: 0), pointsDown: false),
+            LabelPlacement(center: CGPoint(x: ring.minX - gap - bounce - w / 2, y: clampY(ring.midY)), bounce: CGSize(width: -bounce, height: 0), pointsDown: false)
+        ]
+
+        return candidates.first { c in
+            // Full footprint including bounce travel.
+            let frame = CGRect(x: c.center.x - w / 2, y: c.center.y - h / 2, width: w, height: h)
+                .union(CGRect(x: c.center.x - w / 2 + c.bounce.width, y: c.center.y - h / 2 + c.bounce.height, width: w, height: h))
+            guard bounds.contains(frame), !frame.intersects(keepOut) else { return false }
+            if let avoid = avoidRect, frame.intersects(avoid.insetBy(dx: -4, dy: -4)) { return false }
+            return true
+        }
+    }
+
+    var body: some View {
+        let padded = rect.insetBy(dx: -6, dy: -6)
+        ZStack(alignment: .topLeading) {
+            if dimBackground {
+                Path { p in
+                    p.addRect(CGRect(origin: .zero, size: size))
+                    p.addRoundedRect(in: padded, cornerSize: CGSize(width: 10, height: 10))
+                }
+                .fill(Color.black.opacity(0.40), style: FillStyle(eoFill: true))
+            }
+
+            // Static glow + opacity pulse (cheap to animate, unlike animated shadow radius).
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(accent, lineWidth: 3)
+                .frame(width: padded.width, height: padded.height)
+                .position(x: padded.midX, y: padded.midY)
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(accent, lineWidth: 2)
+                .frame(width: padded.width + 8, height: padded.height + 8)
+                .position(x: padded.midX, y: padded.midY)
+                .opacity(pulse ? 0.0 : 0.8)
+
+            if !hideLabel, let placement = labelPlacement(for: padded.insetBy(dx: -4, dy: -4)) {
+                HStack(spacing: 4) {
+                    Image(systemName: placement.pointsDown ? "hand.point.down.fill" : "hand.point.up.left.fill")
+                    Text(label)
+                }
+                .font(.system(size: 12 * textScale, weight: .semibold).monospacedDigit())
+                .fixedSize()
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(accent)
+                .foregroundColor(.black)
+                .clipShape(Capsule())
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { labelSize = $0 }
+                .offset(pulse ? placement.bounce : .zero)
+                .position(placement.center)
+                .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(false)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { pulse = true }
+        }
+    }
+}
+
+/// Wraps the card and handles dragging. Only this view re-renders while dragging;
+/// the card content is passed in already built, so its body isn't re-evaluated per frame.
+private struct TutorialDraggableCard<Content: View>: View {
+    let containerSize: CGSize
+    let preferTop: Bool
+    @Binding var userCenter: CGPoint?
+    /// Resting frame of the card (updated on drop / resize, not every drag frame).
+    @Binding var restingFrame: CGRect?
+    @Binding var isDragging: Bool
+    let onMoved: () -> Void
+    @ViewBuilder let content: Content
+
+    @GestureState private var dragTranslation: CGSize = .zero
+    @State private var cardSize = CGSize(width: 460, height: 320)
+
+    private var autoCenter: CGPoint {
+        let y = preferTop ? cardSize.height / 2 + 70 : containerSize.height - cardSize.height / 2 - 24
+        return CGPoint(x: containerSize.width / 2, y: y)
+    }
+
+    /// Keeps the card fully on screen (with a small margin).
+    private func clamped(_ p: CGPoint) -> CGPoint {
+        let m: CGFloat = 8
+        let halfW = cardSize.width / 2, halfH = cardSize.height / 2
+        let x = min(max(p.x, halfW + m), max(halfW + m, containerSize.width - halfW - m))
+        let y = min(max(p.y, halfH + m), max(halfH + m, containerSize.height - halfH - m))
+        return CGPoint(x: x, y: y)
+    }
+
+    var body: some View {
+        let base = clamped(userCenter ?? autoCenter)
+        content
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { cardSize = $0 }
+            .position(base)
+            .offset(dragTranslation)
+            // No implicit animations while the finger is down, so the card tracks the cursor 1:1.
+            .transaction { if dragTranslation != .zero { $0.animation = nil } }
+            .onChange(of: CGRect(x: base.x - cardSize.width / 2, y: base.y - cardSize.height / 2,
+                                 width: cardSize.width, height: cardSize.height), initial: true) { _, frame in
+                restingFrame = frame
+            }
+            // Fires only when a drag starts or ends, never per frame.
+            .onChange(of: dragTranslation == .zero) { _, atRest in isDragging = !atRest }
+            .animation(.spring(response: 0.4, dampingFraction: 0.85), value: userCenter == nil ? preferTop : false)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .updating($dragTranslation) { value, state, _ in state = value.translation }
+                    .onEnded { value in
+                        userCenter = clamped(CGPoint(x: base.x + value.translation.width,
+                                                     y: base.y + value.translation.height))
+                        if hypot(value.translation.width, value.translation.height) > 20 { onMoved() }
+                    },
+                including: .gesture
+            )
+    }
+}
+
+/// Non-modal overlay that highlights live UI and walks through tasks step by step.
+struct InteractiveTutorialOverlay: View {
+    let engine: BitchBoyEngine
+    let anchors: [String: Anchor<CGRect>]
+    @Binding var stepIndex: Int
+    @Binding var inspectorTab: Int
+    let mappingEditorOpen: Bool
+    let openMappingEditor: () -> Void
+    let onClose: () -> Void
+
+    @AppStorage(TutorialPrefs.autoAdvanceKey) private var autoAdvance: Bool = false
+    @AppStorage(TutorialPrefs.textScaleKey) private var textScale: Double = 1.0
+    @AppStorage(TutorialPrefs.dimKey) private var dimBackground: Bool = true
+    @State private var baseline: TutorialBaseline? = nil
+    @State private var done: Set<String> = []
+    @State private var userCenter: CGPoint? = nil
+    @State private var cardFrame: CGRect? = nil
+    @State private var isDraggingCard = false
+    @State private var cardMoved = false
+    @State private var isMinimized = false
+    @State private var showTips = true
+    @State private var celebrate = false
+
+    private var steps: [InteractiveTutorialStep] { TutorialScript.steps }
+    private var safeIndex: Int { min(max(stepIndex, 0), steps.count - 1) }
+    private var step: InteractiveTutorialStep { steps[safeIndex] }
+    private var accent: Color { engine.currentTheme.accentPrimary }
+
+    private func context(_ base: TutorialBaseline) -> TutorialContext {
+        TutorialContext(
+            engine: engine,
+            baseline: base,
+            done: done,
+            cardMoved: cardMoved,
+            inspectorTab: inspectorTab,
+            mappingEditorOpen: mappingEditorOpen,
+            setInspectorTab: { inspectorTab = $0 },
+            openMappingEditor: openMappingEditor
+        )
+    }
+
+    private var requiredTasks: [TutorialTask] { step.tasks.filter { !$0.optional } }
+    private var stepComplete: Bool { !requiredTasks.isEmpty && requiredTasks.allSatisfy { done.contains($0.id) } }
+
+    /// The task currently being worked on decides where the highlight ring goes.
+    private var activeTask: TutorialTask? {
+        step.tasks.first { !done.contains($0.id) && !$0.optional } ?? step.tasks.first { !done.contains($0.id) }
+    }
+    private var activeTargetID: String? { activeTask?.target ?? step.target }
+
+    /// Scaled monospaced font for the card, driven by the user's text size preference.
+    private func mono(_ size: CGFloat, _ weight: Font.Weight = .heavy) -> Font {
+        .system(size: size * textScale, weight: weight, design: .monospaced)
+    }
+    private func textFont(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size * textScale, weight: weight)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let targetRect: CGRect? = activeTargetID.flatMap { anchors[$0] }.map { geo[$0] }
+
+            ZStack(alignment: .topLeading) {
+                TutorialTaskMonitor(tasks: step.tasks, context: baseline.map(context)) { results in
+                    // Latch completed tasks so undoing an action later doesn't un-tick it.
+                    var updated = done
+                    for (task, ok) in zip(step.tasks, results) where ok { updated.insert(task.id) }
+                    if updated != done { done = updated }
+                }
+
+                if !isMinimized, let rect = targetRect {
+                    TutorialHighlightView(
+                        rect: rect,
+                        size: geo.size,
+                        accent: accent,
+                        label: activeTask == nil ? "Look Here" : "Do This Here",
+                        dimBackground: dimBackground,
+                        textScale: textScale,
+                        avoidRect: cardFrame,
+                        hideLabel: isDraggingCard
+                    )
+                    .equatable()
+                }
+
+                if isMinimized {
+                    minimizedPill
+                        .position(x: geo.size.width - 130, y: geo.size.height - 34)
+                } else {
+                    TutorialDraggableCard(
+                        containerSize: geo.size,
+                        preferTop: (targetRect?.midY ?? 0) > geo.size.height * 0.55,
+                        userCenter: $userCenter,
+                        restingFrame: $cardFrame,
+                        isDragging: $isDraggingCard,
+                        onMoved: { cardMoved = true }
+                    ) {
+                        card(targetMissing: activeTargetID != nil && targetRect == nil)
+                            .frame(width: 460 * min(textScale, 1.25))
+                    }
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .onChange(of: safeIndex, initial: true) {
+            baseline = TutorialBaseline(engine)
+            done = []
+            celebrate = false
+        }
+        .onChange(of: stepComplete) { _, complete in
+            guard complete else { return }
+            celebrate = true
+            SoundEffect.presetSwitch.play(with: engine.soundPack)
+            if autoAdvance {
+                let current = safeIndex
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(1.3))
+                    if stepIndex == current && current < steps.count - 1 { stepIndex = current + 1 }
+                }
+            }
+        }
+    }
+
+    // MARK: Card
+
+    private func card(targetMissing: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+
+            // Segmented progress (completed steps are filled). Click a segment to jump.
+            HStack(spacing: 2) {
+                ForEach(0..<steps.count, id: \.self) { idx in
+                    Capsule()
+                        .fill(idx < safeIndex ? accent : (idx == safeIndex ? accent.opacity(0.6) : Color.white.opacity(0.14)))
+                        .frame(height: 5)
+                        .contentShape(Rectangle().inset(by: -4))
+                        .onTapGesture { stepIndex = idx }
+                        .help(steps[idx].title)
+                }
+            }
+
+            HStack(spacing: 10) {
+                Image(systemName: step.icon)
+                    .font(.system(size: 22 * textScale, weight: .semibold))
+                    .foregroundColor(accent)
+                    .frame(width: 42 * textScale, height: 42 * textScale)
+                    .background(accent.opacity(0.15))
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                Text(step.title.uppercased())
+                    .font(mono(16))
+                    .foregroundColor(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text(step.summary)
+                .font(textFont(13.5))
+                .foregroundColor(Color(white: 0.90))
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if targetMissing {
+                Label("That control isn't visible right now. It may be popped out or hidden. Try Show Me.", systemImage: "eye.slash")
+                    .font(textFont(12, .semibold))
+                    .foregroundColor(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !step.tasks.isEmpty {
+                taskList
+            }
+
+            if !step.tips.isEmpty {
+                DisclosureGroup(isExpanded: $showTips) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(step.tips, id: \.self) { tip in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text("•").foregroundColor(accent)
+                                Text(tip).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .font(textFont(12.5))
+                            .foregroundColor(Color(white: 0.85))
+                        }
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    Text("Pro Tips")
+                        .font(mono(10.5))
+                        .foregroundColor(Color(white: 0.76))
+                }
+            }
+
+            footer
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(white: 0.07))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(stepComplete ? Color.green : accent.opacity(0.7), lineWidth: 1.5)
+        )
+        .overlay {
+            if celebrate { TutorialConfettiBurst().id(safeIndex) }
+        }
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.6), radius: 14, y: 6)
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            // Drag grip (the whole card is draggable; this is a visual cue)
+            Image(systemName: "line.3.horizontal")
+                .font(textFont(12, .bold))
+                .foregroundColor(Color(white: 0.70))
+                .help("Drag to move")
+            Text("Tutorial · \(safeIndex + 1) of \(steps.count)")
+                .font(mono(11))
+                .foregroundColor(accent)
+            Spacer()
+
+            Menu {
+                ForEach(Array(steps.enumerated()), id: \.element.id) { idx, s in
+                    Button("\(idx + 1). \(s.title)") { stepIndex = idx }
+                }
+            } label: {
+                Image(systemName: "list.bullet")
+            }
+            .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Jump to a step")
+
+            Menu {
+                Section("Text Size") {
+                    Button("Larger Text") { textScale = min(textScale + 0.1, TutorialPrefs.textScaleRange.upperBound) }
+                    Button("Smaller Text") { textScale = max(textScale - 0.1, TutorialPrefs.textScaleRange.lowerBound) }
+                    Button("Default Size") { textScale = 1.0 }
+                }
+                Section("Display") {
+                    Toggle("Dim Background", isOn: $dimBackground)
+                    Toggle("Auto-Advance Steps", isOn: $autoAdvance)
+                    Button("Reset Card Position") { userCenter = nil }
+                }
+                Section {
+                    Button("Restart Tutorial") { stepIndex = 0 }
+                }
+            } label: {
+                Image(systemName: "gearshape.fill")
+            }
+            .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Tutorial settings")
+
+            headerButton("minus", help: "Minimize tutorial") { isMinimized = true }
+            headerButton("xmark", help: "Exit tutorial") { onClose() }
+        }
+    }
+
+    private var taskList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Your Mission")
+                    .font(mono(10.5))
+                    .foregroundColor(Color(white: 0.76))
+                Spacer()
+                if stepComplete {
+                    Text("✓ Step Complete")
+                        .font(mono(10.5))
+                        .foregroundColor(.green)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            ForEach(step.tasks) { task in
+                let isDone = done.contains(task.id)
+                let isActive = activeTask?.id == task.id
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: isDone ? "checkmark.circle.fill" : (isActive ? "circle.dotted" : "circle"))
+                        .font(.system(size: 15 * textScale, weight: .semibold))
+                        .foregroundColor(isDone ? .green : (isActive ? accent : Color(white: 0.5)))
+                        .symbolEffect(.bounce, value: isDone)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(task.text)
+                            .font(textFont(13, isActive ? .semibold : .regular))
+                            .foregroundColor(isDone ? Color(white: 0.6) : .white)
+                            .strikethrough(isDone, color: Color(white: 0.45))
+                            .fixedSize(horizontal: false, vertical: true)
+                        if task.optional {
+                            Text("Optional")
+                                .font(mono(9.5))
+                                .foregroundColor(Color(white: 0.70))
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if !isDone, let showMe = task.showMe, let base = baseline {
+                        Button(action: {
+                            showMe(context(base))
+                            SoundEffect.knobTick.play(with: engine.soundPack)
+                        }) {
+                            Text("Show Me")
+                                .font(mono(10))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(accent.opacity(0.22))
+                                .foregroundColor(accent)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Do this step for me")
+                    }
+                }
+                .padding(7)
+                .background(isActive ? accent.opacity(0.10) : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+        }
+        .padding(8)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .animation(.spring(response: 0.35, dampingFraction: 0.75), value: done)
+    }
+
+    private var footer: some View {
+        let isFirst = safeIndex == 0
+        let isLast = safeIndex == steps.count - 1
+        let ready = stepComplete || step.tasks.isEmpty || isLast
+        return HStack(spacing: 8) {
+            Button(action: { stepIndex = safeIndex - 1 }) {
+                Label("Back", systemImage: "chevron.left")
+                    .font(mono(12))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(isFirst ? 0.04 : 0.12))
+                    .foregroundColor(isFirst ? Color.white.opacity(0.3) : .white)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .disabled(isFirst)
+
+            Spacer()
+
+            Button(action: {
+                if isLast {
+                    stepIndex = 0
+                    onClose()
+                } else {
+                    stepIndex = safeIndex + 1
+                }
+            }) {
+                HStack(spacing: 4) {
+                    Text(isLast ? "Finish" : (ready ? "Next" : "Skip"))
+                    Image(systemName: isLast ? "flag.checkered" : "chevron.right")
+                }
+                .font(mono(12))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6)
+                .background(ready ? accent : Color.white.opacity(0.12))
+                .foregroundColor(ready ? .black : .white)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var minimizedPill: some View {
+        Button(action: { isMinimized = false }) {
+            HStack(spacing: 6) {
+                Image(systemName: "graduationcap.fill")
+                Text("Tutorial \(safeIndex + 1)/\(steps.count)")
+                Text("\(done.count)/\(step.tasks.count) ✓")
+                    .foregroundColor(Color.black.opacity(0.6))
+                Image(systemName: "chevron.up")
+            }
+            .font(mono(12))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(accent)
+            .foregroundColor(.black)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("Resume tutorial")
+    }
+
+    private func headerButton(_ icon: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12 * textScale, weight: .semibold))
+                .frame(width: 22 * textScale, height: 22 * textScale)
+                .background(Color.white.opacity(0.12))
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
 
@@ -9517,14 +10823,16 @@ struct ContentView: View {
     @State private var showSlotCustomizer: Bool = false
     @State private var mappingEditorTarget: ControlMappingTarget? = nil
     @State private var showCreatorCard: Bool = false
+    @State private var showTutorial: Bool = false
+    @AppStorage("BitchBoy_TutorialStep_v1") private var tutorialStep: Int = 0
     @State private var inspectorTab: Int = 0 // 0 = LEDs, 1 = QWERTY
+    @State private var showIdleColorPopover: Bool = false
+    @State private var showPressedColorPopover: Bool = false
     @State private var isEditingNameBox: Bool = false
     @FocusState private var isNameFieldFocused: Bool
     @State private var isEditingSlotName: Bool = false
     @State private var isEditingShowName: Bool = false
     @State private var isEditingSynthName: Bool = false
-    @State private var resizingModule: StudioModuleID? = nil
-    @State private var dragInitialHeight: CGFloat = 0
     @State private var terminalQuickCommand: String = ""
 
     func currentScale(for module: StudioModuleID, isSpotlight: Bool = false) -> CGFloat {
@@ -9568,24 +10876,76 @@ struct ContentView: View {
         return engine.controls[0]
     }
 
-    private func ledColor(_ vel: UInt8) -> Color {
-        if vel == 0 { return BitchBoyHardwareColor.off }
-
-        switch engine.ledPalette {
-        case .multiVelocity:
-            return BitchBoyHardwareColor.color(for: vel)
-        case .cyberCyan:
-            return BitchBoyHardwareColor.cyan
-        case .matrixGreen:
-            return BitchBoyHardwareColor.green
-        case .solarAmber:
-            return BitchBoyHardwareColor.amber
-        case .synthMagenta:
-            return BitchBoyHardwareColor.pink
-        case .arcticWhite:
-            return BitchBoyHardwareColor.white
+    /// Applies an idle LED velocity to the current selection (or batch) and pushes it to hardware.
+    private func applyIdleVelocity(_ vel: UInt8) {
+        let targets = engine.selectedIndices.count > 1 ? engine.selectedIndices : [engine.selectedIndex]
+        for idx in targets where engine.controls[idx].hasLED {
+            engine.controls[idx].idleVelocity = vel
+            engine.controls[idx].currentLED = vel
+            engine.sendNoteOn(note: engine.controls[idx].number, velocity: vel)
         }
+        engine.saveCurrentSlot()
     }
+
+    /// Applies a pressed LED velocity to the current selection (or batch).
+    private func applyPressedVelocity(_ vel: UInt8) {
+        let targets = engine.selectedIndices.count > 1 ? engine.selectedIndices : [engine.selectedIndex]
+        for idx in targets where engine.controls[idx].hasLED {
+            engine.controls[idx].activeVelocity = vel
+        }
+        engine.saveCurrentSlot()
+    }
+
+    /// Pop-out color selector listing every named hardware color for the idle or pressed LED.
+    private func ledColorPopover(title: String, current: UInt8, isPresented: Binding<Bool>, apply: @escaping (UInt8) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundColor(Color(white: 0.80))
+                Spacer()
+                Text(BitchBoyHardwareColor.formattedLabel(for: current))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundColor(ledColor(current))
+            }
+
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(62), spacing: 6), count: 4), spacing: 6) {
+                ForEach(BitchBoyHardwareColor.allItems) { item in
+                    let isSelected = current == item.velocity
+                    Button(action: {
+                        apply(item.velocity)
+                        SoundEffect.knobTick.play(with: engine.soundPack)
+                        isPresented.wrappedValue = false
+                    }) {
+                        VStack(spacing: 3) {
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(ledColor(item.velocity))
+                                .frame(height: 26)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5)
+                                        .stroke(isSelected ? Color.white : Color.white.opacity(0.2), lineWidth: isSelected ? 2 : 1)
+                                )
+                            Text("\(item.shortName) \(item.velocity)")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .foregroundColor(isSelected ? .white : Color(white: 0.65))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(BitchBoyHardwareColor.formattedLabel(for: item.velocity))
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 300)
+        .background(Color(white: 0.10))
+    }
+
+    /// On-screen color for an LED velocity — always the exact hardware palette color.
+    private func ledColor(_ vel: UInt8) -> Color {
+        BitchBoyHardwareColor.color(for: vel)
+    }
+
 
     var body: some View {
         Group {
@@ -9594,17 +10954,35 @@ struct ContentView: View {
                     .preferredColorScheme(.dark)
             } else {
                 mainConsoleWindowBody
+                    .overlayPreferenceValue(TutorialAnchorKey.self) { anchors in
+                        if showTutorial {
+                            InteractiveTutorialOverlay(
+                                engine: engine,
+                                anchors: anchors,
+                                stepIndex: $tutorialStep,
+                                inspectorTab: $inspectorTab,
+                                mappingEditorOpen: mappingEditorTarget != nil,
+                                openMappingEditor: { mappingEditorTarget = ControlMappingTarget(id: engine.selectedIndex) },
+                                onClose: { withAnimation { showTutorial = false } }
+                            )
+                            .transition(.opacity)
+                        }
+                    }
                     .preferredColorScheme(.dark)
             }
         }
         .sheet(item: $mappingEditorTarget) { target in
             ControlMappingEditorView(engine: engine, index: target.id)
+                .minimumScaleFactor(0.75)
                 .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showCreatorCard) {
             CreatorCardView(accentColor: engine.currentTheme.accentPrimary)
+                .minimumScaleFactor(0.75)
                 .preferredColorScheme(.dark)
         }
+        // App-wide rule: when a label doesn't fit its space it scales down slightly rather than clipping.
+        .minimumScaleFactor(0.75)
     }
 
     private func standaloneModuleWindowBody(for module: StudioModuleID) -> some View {
@@ -9612,67 +10990,51 @@ struct ContentView: View {
             let isTopMost = engine.isModuleWindowTopMost(module)
 
             ZStack {
-                Color(red: 0.02, green: 0.05, blue: 0.04)
+                engine.currentTheme.pcbBackground
                     .ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         Image(systemName: module.iconName)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(engine.currentTheme.accentPrimary)
-                        Text("FLOATING // \(module.rawValue.uppercased())")
-                            .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
-                            .foregroundColor(.white)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(Color(white: 0.6))
+                        Text(module.rawValue.displayTitle)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Color(white: 0.92))
                         Spacer()
 
-                        // TOP MOST PIN TOGGLE
                         Button(action: {
                             engine.toggleModuleWindowTopMost(module)
                         }) {
-                            HStack(spacing: 3) {
-                                Image(systemName: isTopMost ? "pin.fill" : "pin")
-                                Text(isTopMost ? "PINNED" : "PIN")
-                            }
-                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(isTopMost ? Color(red: 1.0, green: 0.35, blue: 0.15) : Color.white.opacity(0.12))
-                            .foregroundColor(isTopMost ? .black : .white)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(isTopMost ? Color.orange : Color.white.opacity(0.2), lineWidth: 1))
+                            Label(isTopMost ? "Pinned" : "Pin", systemImage: isTopMost ? "pin.fill" : "pin")
+                                .font(.system(size: 12, weight: .medium))
+                                .padding(.horizontal, 8)
+                                .frame(height: 22)
+                                .background(isTopMost ? Color.accentColor : Color.white.opacity(0.08))
+                                .foregroundColor(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .help("Pin window Always on Top")
-                        .hoverGrow(1.05)
+                        .help("Keep this window on top")
 
-                        // DOCK BACK
                         Button(action: {
                             engine.dockModuleBackFromWindow(module)
                         }) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "arrow.down.left.square.fill")
-                                Text("DOCK ⌘W")
-                            }
-                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(engine.currentTheme.accentPrimary)
-                            .foregroundColor(.black)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            Label("Dock", systemImage: "rectangle.portrait.and.arrow.forward")
+                                .font(.system(size: 12, weight: .medium))
+                                .padding(.horizontal, 8)
+                                .frame(height: 22)
+                                .background(Color.white.opacity(0.08))
+                                .foregroundColor(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .hoverGrow(1.05)
-                        .help("Re-dock module into console (or press ⌘W)")
+                        .help("Return this module to the console (⌘W)")
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.black.opacity(0.6))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                     .overlay(
-                        Rectangle().frame(height: 1.5).foregroundColor(
-                            engine.currentTheme.isRainbow
-                                ? Color(red: 1.0, green: 0.35, blue: 0.85)
-                                : engine.currentTheme.accentPrimary.opacity(0.4)
-                        ),
+                        Rectangle().frame(height: 1).foregroundColor(Color.white.opacity(0.08)),
                         alignment: .bottom
                     )
 
@@ -9683,6 +11045,9 @@ struct ContentView: View {
         }
     }
 
+    /// Natural width of the top bar (or the window width, whichever is larger); drives its fit-to-window scale.
+    @State private var toolbarMeasuredWidth: CGFloat = 0
+
     private var mainConsoleWindowBody: some View {
         GeometryReader { windowGeo in
             let baseChassisBaseW: CGFloat = (engine.hasLeftWing ? engine.leftWingWidth + 24 : 0)
@@ -9692,13 +11057,20 @@ struct ContentView: View {
             let baseWidth: CGFloat = baseChassisBaseW + 32
             let baseHeight: CGFloat = engine.effectiveConsoleHeight
 
-            // Fit scale ensures all vertical content fits nicely inside the window:
-            let fitH = max(0.15, min(2.5, windowGeo.size.height / baseHeight))
+            // The top bar is rendered outside the scaled console at native size so it is always legible.
+            let toolbarHeight: CGFloat = 52
+            let consoleBaseHeight: CGFloat = baseHeight - 62
+            let consoleViewportHeight = max(1, windowGeo.size.height - toolbarHeight)
+
+            let fitH = max(0.15, min(2.5, consoleViewportHeight / consoleBaseHeight))
             let fitW = max(0.15, min(2.5, windowGeo.size.width / baseWidth))
 
-            // When window is wider than base aspect ratio, fitScale is determined by height (fitH),
-            // and we stretch the UI horizontally across the entire width of the window!
-            let fitScale = min(fitW, fitH)
+            // Auto-fit never shrinks the console below a readable size; if it doesn't fit,
+            // the console scrolls instead of shrinking the text further.
+            let minimumReadableScale: CGFloat = 0.9
+            let fitScale = engine.autoFitWindow
+                ? max(minimumReadableScale, min(fitW, fitH))
+                : min(BitchBoyEngine.maxZoom, max(BitchBoyEngine.minZoom, engine.uiScale))
 
             // Available unscaled width inside the window bounds at this fitScale:
             let availableUnscaledWidth = max(baseChassisBaseW, (windowGeo.size.width / fitScale) - 32)
@@ -9739,27 +11111,44 @@ struct ContentView: View {
                 )
                 .frame(width: 0, height: 0)
 
-                // Dark Cyber Background
-                Color(red: 0.02, green: 0.05, blue: 0.04)
+                // Window background
+                Color(white: 0.07)
                     .ignoresSafeArea()
 
+                VStack(spacing: 0) {
+                // Top bar: full size when it fits; otherwise it scales down uniformly so nothing clips.
+                // Its measured width is max(available, natural), so the scale never feeds back into itself.
+                let toolbarAvailableWidth = max(1, windowGeo.size.width - 32)
+                let toolbarScale = min(1, toolbarAvailableWidth / max(1, toolbarMeasuredWidth))
+                topNavigationBar(width: toolbarAvailableWidth)
+                    .fixedSize()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+                        toolbarMeasuredWidth = newWidth
+                    }
+                    .scaleEffect(toolbarScale, anchor: .leading)
+                    .frame(width: toolbarAvailableWidth, height: toolbarHeight, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .frame(height: toolbarHeight)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1)
+                }
+                .blur(radius: isOverlayActive ? 14 : 0)
+
+                ScrollView([.horizontal, .vertical]) {
                 ZStack {
                     // Main Console Layer (Blurs smoothly when a module is Spotlit in the center or Custom Sound Studio is open!)
                     ZStack(alignment: .top) {
-                        VStack(spacing: 12) {
-                            topNavigationBar(width: currentChassisWidth)
-                            mainHardwareFaceplate(effLeftW: effLeftW, effRightW: effRightW, chassisWidth: currentChassisWidth)
-                        }
+                        mainHardwareFaceplate(effLeftW: effLeftW, effRightW: effRightW, chassisWidth: currentChassisWidth)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 14)
 
                         if let toast = engine.toastNotification {
                             HStack(spacing: 8) {
                                 Image(systemName: toast.icon)
-                                    .font(.system(size: 13, weight: .bold))
+                                    .font(.system(size: 13, weight: .semibold))
                                     .foregroundColor(engine.currentTheme.accentPrimary)
                                 Text(toast.message)
-                                    .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                                     .foregroundColor(.white)
                             }
                             .padding(.horizontal, 16)
@@ -9767,7 +11156,6 @@ struct ContentView: View {
                             .background(Color.black.opacity(0.92))
                             .clipShape(Capsule())
                             .overlay(Capsule().stroke(engine.currentTheme.accentPrimary.opacity(0.8), lineWidth: 1.2))
-                            .shadow(color: engine.currentTheme.accentPrimary.opacity(0.5), radius: 8)
                             .transition(.scale(scale: 0.85).combined(with: .opacity))
                             .padding(.top, 48)
                             .zIndex(999)
@@ -9777,17 +11165,16 @@ struct ContentView: View {
                             HStack(spacing: 12) {
                                 Image("BitchBoyBadgeIcon")
                                     .resizable()
-                                    .interpolation(.high)
+                                    .interpolation(.none)
                                     .scaledToFit()
                                     .frame(width: 32, height: 32)
-                                    .shadow(color: Color(red: 0.2, green: 0.98, blue: 0.55), radius: 8)
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(engine.connectionBannerTitle)
-                                        .font(.system(size: 11, weight: .heavy, design: .monospaced))
-                                        .foregroundColor(Color(red: 0.25, green: 1.0, blue: 0.60))
+                                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                        .foregroundColor(Color.green)
                                     Text(engine.connectionBannerSubtitle)
-                                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                                         .foregroundColor(.white)
                                 }
 
@@ -9805,13 +11192,13 @@ struct ContentView: View {
                             .padding(.vertical, 10)
                             .background(
                                 RoundedRectangle(cornerRadius: 14)
-                                    .fill(Color(red: 0.03, green: 0.16, blue: 0.12).opacity(0.96))
+                                    .fill(Color(white: 0.13).opacity(0.96))
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 14)
-                                    .stroke(Color(red: 0.2, green: 0.98, blue: 0.55), lineWidth: 1.8)
+                                    .stroke(Color.green, lineWidth: 1.8)
                             )
-                            .shadow(color: Color(red: 0.2, green: 0.98, blue: 0.55).opacity(0.75), radius: 18, x: 0, y: 4)
+                            .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
                             .padding(.top, 54)
                             .transition(.move(edge: .top).combined(with: .opacity))
                         }
@@ -9821,7 +11208,7 @@ struct ContentView: View {
                                 Image(systemName: "checkmark.seal.fill")
                                     .foregroundColor(Color.green)
                                 Text(engine.updateCheckResultNotice)
-                                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                                     .foregroundColor(.white)
                                 Button(action: {
                                     withAnimation { engine.showUpToDateNotice = false }
@@ -9836,25 +11223,28 @@ struct ContentView: View {
                             .padding(.vertical, 9)
                             .background(
                                 RoundedRectangle(cornerRadius: 12)
-                                    .fill(Color(red: 0.03, green: 0.16, blue: 0.12).opacity(0.96))
+                                    .fill(Color(white: 0.13).opacity(0.96))
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12)
                                     .stroke(Color.green.opacity(0.8), lineWidth: 1.5)
                             )
-                            .shadow(color: Color.green.opacity(0.6), radius: 14, x: 0, y: 3)
+                            .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
                             .padding(.top, 54)
                             .transition(.move(edge: .top).combined(with: .opacity))
                         }
                     }
-                    .compositingGroup()
                     .blur(radius: isOverlayActive ? 14 : 0)
                     .scaleEffect(isOverlayActive ? 0.97 : 1.0)
                     .animation(.spring(response: 0.34, dampingFraction: 0.8), value: isOverlayActive)
                 }
-                .frame(width: currentContainerWidth, height: baseHeight, alignment: .top)
-                .scaleEffect(fitScale, anchor: .center)
-                .frame(width: windowGeo.size.width, height: windowGeo.size.height, alignment: .center)
+                .frame(width: currentContainerWidth, height: consoleBaseHeight, alignment: .top)
+                .scaleEffect(fitScale, anchor: .topLeading)
+                // Give the scroll view the real (scaled) content size, centered when it fits.
+                .frame(width: currentContainerWidth * fitScale, height: consoleBaseHeight * fitScale, alignment: .topLeading)
+                .frame(minWidth: windowGeo.size.width, minHeight: consoleViewportHeight, alignment: .top)
+                }
+                }
 
                 // FLOATING REARRANGE & DYNAMIC RESIZING STATUS BANNER
                 if engine.isRearrangingModules {
@@ -9862,15 +11252,15 @@ struct ContentView: View {
                         HStack(spacing: 12) {
                             HStack(spacing: 6) {
                                 Image(systemName: "hand.draw.fill")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(Color(red: 0.96, green: 0.76, blue: 0.18))
-                                Text("REARRANGE & RESIZE MODE ACTIVE")
-                                    .font(.system(size: 11, weight: .bold, design: .default))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(Color.yellow)
+                                Text("Rearrange & Resize Mode Active")
+                                    .font(.system(size: 12, weight: .semibold, design: .default))
                                     .foregroundColor(.white)
                             }
 
                             Text("• Drag cards or use [⇦ LW] [⇨ RW] [⇩ RACK] pills")
-                                .font(.system(size: 9.5, weight: .medium, design: .default))
+                                .font(.system(size: 12, weight: .medium, design: .default))
                                 .foregroundColor(Color(white: 0.85))
 
                             Button(action: {
@@ -9878,15 +11268,14 @@ struct ContentView: View {
                             }) {
                                 HStack(spacing: 4) {
                                     Image(systemName: "checkmark.circle.fill")
-                                    Text("LOCK LAYOUT")
+                                    Text("Lock Layout")
                                 }
-                                .font(.system(size: 10, weight: .bold, design: .default))
+                                .font(.system(size: 12, weight: .semibold, design: .default))
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5)
-                                .background(Color(red: 0.96, green: 0.76, blue: 0.18))
+                                .background(Color.yellow)
                                 .foregroundColor(.black)
                                 .clipShape(Capsule())
-                                .shadow(color: Color(red: 0.96, green: 0.76, blue: 0.18).opacity(0.55), radius: 5)
                             }
                             .buttonStyle(.plain)
                             .hoverGrow(1.05)
@@ -9895,11 +11284,11 @@ struct ContentView: View {
                         .padding(.vertical, 7)
                         .background(
                             Capsule()
-                                .fill(Color(red: 0.08, green: 0.10, blue: 0.12).opacity(0.96))
+                                .fill(Color(white: 0.1).opacity(0.96))
                         )
                         .overlay(
                             Capsule()
-                                .stroke(Color(red: 0.96, green: 0.76, blue: 0.18).opacity(0.85), lineWidth: 1.2)
+                                .stroke(Color.yellow.opacity(0.85), lineWidth: 1.2)
                         )
                         .shadow(color: .black.opacity(0.65), radius: 10, y: 4)
                         .padding(.top, 14)
@@ -9929,20 +11318,20 @@ struct ContentView: View {
                             // Spotlight Control Strip
                             HStack(spacing: 8) {
                                 Image(systemName: spotMod.iconName)
-                                    .font(.system(size: 14, weight: .bold))
+                                    .font(.system(size: 15, weight: .semibold))
                                     .foregroundColor(engine.currentTheme.accentPrimary)
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 6) {
-                                        Text("CENTER SPOTLIGHT // \(spotMod.rawValue.uppercased())")
-                                            .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                        Text("Center Spotlight · \(spotMod.rawValue.displayTitle)")
+                                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                             .foregroundColor(.white)
                                         Circle().fill(Color.green).frame(width: 6, height: 6)
-                                        Text("LIVE")
-                                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                        Text("Live")
+                                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                             .foregroundColor(Color.green)
                                     }
                                     Text("Enlarged studio view • Edit settings or pop out to floating window")
-                                        .font(.system(size: 8.5, design: .monospaced))
+                                        .font(.system(size: 12))
                                         .foregroundColor(Color(white: 0.72))
                                 }
 
@@ -9953,8 +11342,8 @@ struct ContentView: View {
                                     Button(action: {
                                         engine.setModuleHeight(spotMod, height: 210, save: true)
                                     }) {
-                                        Text("COMPACT")
-                                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                        Text("Compact")
+                                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                             .padding(.horizontal, 7)
                                             .padding(.vertical, 4)
                                             .background(Color.white.opacity(0.10))
@@ -9966,8 +11355,8 @@ struct ContentView: View {
                                     Button(action: {
                                         engine.setModuleHeight(spotMod, height: 340, save: true)
                                     }) {
-                                        Text("STANDARD")
-                                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                        Text("Standard")
+                                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                             .padding(.horizontal, 7)
                                             .padding(.vertical, 4)
                                             .background(Color.white.opacity(0.10))
@@ -9979,8 +11368,8 @@ struct ContentView: View {
                                     Button(action: {
                                         engine.setModuleHeight(spotMod, height: 480, save: true)
                                     }) {
-                                        Text("EXPANDED")
-                                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                        Text("Expanded")
+                                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                             .padding(.horizontal, 7)
                                             .padding(.vertical, 4)
                                             .background(Color.white.opacity(0.10))
@@ -9995,9 +11384,9 @@ struct ContentView: View {
                                 }) {
                                     HStack(spacing: 4) {
                                         Image(systemName: "macwindow.badge.plus")
-                                        Text("OPEN IN OWN WINDOW")
+                                        Text("Open in Own Window")
                                     }
-                                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(Color.white.opacity(0.14))
@@ -10014,13 +11403,13 @@ struct ContentView: View {
                                 }) {
                                     HStack(spacing: 4) {
                                         Image(systemName: "xmark.circle.fill")
-                                        Text("RETURN TO DOCK (ESC)")
+                                        Text("Return to Dock (Esc)")
                                     }
-                                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(engine.currentTheme.accentPrimary)
-                                    .foregroundColor(.black)
+                                    .foregroundColor(.white)
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
                                 }
                                 .buttonStyle(.plain)
@@ -10029,18 +11418,19 @@ struct ContentView: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
-                            .background(Color(red: 0.04, green: 0.10, blue: 0.09).opacity(0.98))
+                            .background(Color(white: 0.09).opacity(0.98))
                             .overlay(Rectangle().frame(height: 1).foregroundColor(engine.currentTheme.accentPrimary.opacity(0.3)), alignment: .bottom)
 
                             // Module Content Rendered in full width, crisp and responsive with NO scaleEffect!
                             moduleContentView(for: spotMod, isSpotlight: true)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                                .tutorialAnchor(spotMod.tutorialAnchorID)
                         }
                         .frame(width: spotW, height: spotH)
-                        .background(Color(red: 0.03, green: 0.05, blue: 0.06).opacity(0.98))
+                        .background(Color(white: 0.05).opacity(0.98))
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(engine.currentTheme.accentPrimary, lineWidth: 1.5))
-                        .shadow(color: engine.currentTheme.accentPrimary.opacity(0.45), radius: 24, x: 0, y: 8)
+                        .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
                         .shadow(color: Color.black.opacity(0.9), radius: 36, x: 0, y: 14)
                         .transition(.scale(scale: 0.90).combined(with: .opacity))
                     }
@@ -10068,8 +11458,9 @@ struct ContentView: View {
                 engine.lastComputedFitScale = fitScale
                 engine.applyWindowAlwaysOnTop()
             }
-            .onChange(of: windowGeo.size) {
-                if abs(engine.lastComputedFitScale - fitScale) >= 0.05 {
+            .onChange(of: fitScale) {
+                // Keeps the zoom readout and zoom-step base in sync with what's on screen.
+                if abs(engine.lastComputedFitScale - fitScale) >= 0.005 {
                     engine.lastComputedFitScale = fitScale
                 }
             }
@@ -10088,32 +11479,19 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     Image("BitchBoyBadgeIcon")
                         .resizable()
-                        .interpolation(.high)
+                        .interpolation(.none)
                         .scaledToFit()
-                        .frame(width: 32, height: 32)
-                        .shadow(color: engine.currentTheme.accentPrimary.opacity(isHoveringTitleLogo ? 0.95 : 0.65), radius: isHoveringTitleLogo ? 9 : 5, x: 0, y: 0)
-                        .shadow(color: engine.currentTheme.accentPrimary.opacity(isHoveringTitleLogo ? 0.65 : 0.35), radius: isHoveringTitleLogo ? 16 : 10, x: 0, y: 0)
+                        .frame(width: 26, height: 26)
 
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("BITCHMANAGER")
-                            .font(.system(size: 19, weight: .heavy, design: .default))
-                            .foregroundStyle(
-                                LinearGradient(
-                                    colors: [
-                                        .white,
-                                        isHoveringTitleLogo ? .white : engine.currentTheme.accentPrimary.opacity(0.96)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .tracking(1.2)
-                            .shadow(color: engine.currentTheme.accentPrimary.opacity(0.85), radius: isHoveringTitleLogo ? 6 : 3)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("BitchManager")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(Color(white: 0.95))
+                            .tracking(-0.2)
 
-                        Text("BLOCK HARDWARE // PROTOCOL ENGINE")
-                            .font(.system(size: 11, weight: .bold, design: .default))
-                            .foregroundColor(engine.currentTheme.headerText.opacity(0.85))
-                            .tracking(0.8)
+                        Text("Hardware · Protocol Engine")
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundColor(Color(white: 0.62))
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
@@ -10159,29 +11537,31 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(engine.isConnected ? Color(red: 0.2, green: 0.95, blue: 0.45) : Color(red: 0.98, green: 0.25, blue: 0.25))
-                            .frame(width: 9, height: 9)
-                            .shadow(color: engine.isConnected ? Color.green : Color.red, radius: 4)
+                            .fill(engine.isConnected ? Color.green : Color(white: 0.45))
+                            .frame(width: 7, height: 7)
 
-                        Text(engine.isConnected ? "ONLINE" : "OFFLINE")
-                            .font(.system(size: 13, weight: .heavy, design: .monospaced))
-                            .foregroundColor(engine.isConnected ? Color(red: 0.2, green: 0.95, blue: 0.45) : Color(red: 0.98, green: 0.35, blue: 0.35))
+                        Text(engine.isConnected ? "Online" : "Offline")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundColor(Color(white: 0.92))
 
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(Color(white: 0.7))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(Color(white: 0.8))
                     }
-                    .frame(height: 37)
+                    .frame(height: 30)
                     .padding(.horizontal, 12)
-                    .background(Color.black.opacity(0.55))
+                    .background(Color.white.opacity(0.10))
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                     .overlay(
                         RoundedRectangle(cornerRadius: 7)
-                            .stroke(engine.isConnected ? Color.green.opacity(0.4) : Color.red.opacity(0.4), lineWidth: 1)
+                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
                     )
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                 .hoverGrow(1.05)
+                .tutorialAnchor("toolbar.status")
 
                 // Update Available Pill
                 if engine.updateAvailable, let rel = engine.latestRelease {
@@ -10192,22 +11572,15 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 4) {
                             Image(systemName: "sparkles")
-                                .font(.system(size: 11, weight: .bold))
-                            Text("UPDATE \(rel.tagName)")
-                                .font(.system(size: 11, weight: .bold, design: .default))
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Update \(rel.tagName)")
+                                .font(.system(size: 12, weight: .medium))
                         }
-                        .frame(height: 37)
+                        .frame(height: 30)
                         .padding(.horizontal, 11)
-                        .background(
-                            LinearGradient(
-                                colors: [Color(red: 0.98, green: 0.72, blue: 0.22), Color(red: 0.95, green: 0.42, blue: 0.15)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
+                        .background(Color.orange)
                         .foregroundColor(.black)
                         .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .shadow(color: Color.orange.opacity(0.7), radius: 6)
                     }
                     .buttonStyle(.plain)
                     .hoverGrow(1.05)
@@ -10219,23 +11592,24 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 5) {
                         Image(systemName: engine.hardwareMIDISendEnabled ? "cable.connector" : "cable.connector.slash")
-                            .font(.system(size: 11.5, weight: .bold))
-                        Text(engine.hardwareMIDISendEnabled ? "HW MIDI: ON" : "HW MIDI: MUTED")
-                            .font(.system(size: 11.5, weight: .bold, design: .default))
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(engine.hardwareMIDISendEnabled ? "MIDI Out" : "MIDI Out Muted")
+                            .font(.system(size: 12, weight: .medium))
                     }
-                    .frame(height: 37)
+                    .frame(height: 30)
                     .padding(.horizontal, 10)
-                    .background(engine.hardwareMIDISendEnabled ? Color(red: 0.12, green: 0.32, blue: 0.22) : Color(red: 0.38, green: 0.12, blue: 0.14))
-                    .foregroundColor(engine.hardwareMIDISendEnabled ? Color(red: 0.32, green: 0.98, blue: 0.62) : Color(red: 0.98, green: 0.42, blue: 0.42))
+                    .background(engine.hardwareMIDISendEnabled ? Color.white.opacity(0.10) : Color.red.opacity(0.85))
+                    .foregroundColor(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                     .overlay(
                         RoundedRectangle(cornerRadius: 7)
-                            .stroke(engine.hardwareMIDISendEnabled ? Color(red: 0.32, green: 0.98, blue: 0.62).opacity(0.4) : Color(red: 0.98, green: 0.42, blue: 0.42).opacity(0.4), lineWidth: 1)
+                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
                     )
                 }
                 .buttonStyle(.plain)
                 .hoverGrow(1.05)
                 .help("Toggle Master Hardware MIDI Output — Mute to prevent keybind confusion")
+                .tutorialAnchor("toolbar.hwMIDI")
             }
 
             Spacer(minLength: 4)
@@ -10247,18 +11621,18 @@ struct ContentView: View {
                     Button(action: { engine.undo() }) {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 11.5, weight: .bold))
+                                .font(.system(size: 12, weight: .semibold))
                             if engine.undoStepsCount > 0 {
                                 Text("\(engine.undoStepsCount)")
-                                    .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             }
                         }
-                        .frame(height: 37)
+                        .frame(height: 30)
                         .padding(.horizontal, 9)
                         .background(Color.white.opacity(engine.canUndo ? 0.08 : 0.03))
-                        .foregroundColor(engine.canUndo ? engine.currentTheme.accentPrimary : Color.white.opacity(0.25))
+                        .foregroundColor(engine.canUndo ? Color(white: 0.92) : Color.white.opacity(0.38))
                         .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(engine.canUndo ? engine.currentTheme.accentPrimary.opacity(0.35) : Color.white.opacity(0.08), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .disabled(!engine.canUndo)
@@ -10268,40 +11642,41 @@ struct ContentView: View {
                     Button(action: { engine.redo() }) {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.uturn.forward")
-                                .font(.system(size: 11.5, weight: .bold))
+                                .font(.system(size: 12, weight: .semibold))
                             if engine.redoStepsCount > 0 {
                                 Text("\(engine.redoStepsCount)")
-                                    .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             }
                         }
-                        .frame(height: 37)
+                        .frame(height: 30)
                         .padding(.horizontal, 9)
                         .background(Color.white.opacity(engine.canRedo ? 0.08 : 0.03))
-                        .foregroundColor(engine.canRedo ? engine.currentTheme.accentPrimary : Color.white.opacity(0.25))
+                        .foregroundColor(engine.canRedo ? Color(white: 0.92) : Color.white.opacity(0.38))
                         .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(engine.canRedo ? engine.currentTheme.accentPrimary.opacity(0.35) : Color.white.opacity(0.08), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .disabled(!engine.canRedo)
                     .hoverGrow(1.05)
                     .help("Redo last change (⇧⌘Z)\(engine.lastRedoActionName.isEmpty ? "" : " — " + engine.lastRedoActionName)")
                 }
+                .tutorialAnchor("toolbar.undo")
 
                 // Copy & Paste Quick Action Pill
                 HStack(spacing: 2) {
                     Button(action: { engine.copyControl(index: engine.selectedIndex) }) {
                         HStack(spacing: 3) {
                             Image(systemName: "doc.on.doc")
-                                .font(.system(size: 11, weight: .bold))
-                            Text("COPY")
-                                .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Copy")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         }
-                        .frame(height: 37)
+                        .frame(height: 30)
                         .padding(.horizontal, 8)
-                        .background(Color.white.opacity(0.08))
+                        .background(Color.white.opacity(0.10))
                         .foregroundColor(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.18), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .hoverGrow(1.05)
@@ -10310,22 +11685,23 @@ struct ContentView: View {
                     Button(action: { engine.pasteControlToSelected() }) {
                         HStack(spacing: 3) {
                             Image(systemName: "doc.badge.arrow.up")
-                                .font(.system(size: 11, weight: .bold))
-                            Text(engine.selectedIndices.count > 1 ? "PASTE (\(engine.selectedIndices.count))" : "PASTE")
-                                .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(engine.selectedIndices.count > 1 ? "Paste (\(engine.selectedIndices.count))" : "Paste")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         }
-                        .frame(height: 37)
+                        .frame(height: 30)
                         .padding(.horizontal, 8)
                         .background(engine.hasCopiedConfig ? engine.currentTheme.accentPrimary.opacity(0.25) : Color.white.opacity(0.04))
-                        .foregroundColor(engine.hasCopiedConfig ? engine.currentTheme.accentPrimary : Color.white.opacity(0.3))
+                        .foregroundColor(engine.hasCopiedConfig ? Color(white: 0.92) : Color.white.opacity(0.38))
                         .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(engine.hasCopiedConfig ? engine.currentTheme.accentPrimary.opacity(0.4) : Color.white.opacity(0.08), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .disabled(!engine.hasCopiedConfig)
                     .hoverGrow(1.05)
                     .help("Paste configuration to selected control(s) (⌘V)")
                 }
+                .tutorialAnchor("toolbar.copyPaste")
 
                 // 120 FPS ProMotion Quality Switcher
                 Menu {
@@ -10357,23 +11733,24 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Circle()
-                            .fill(engine.targetFPS == 120 ? Color(red: 0.2, green: 0.95, blue: 0.5) : Color.cyan)
+                            .fill(engine.targetFPS == 120 ? Color.green : Color.accentColor)
                             .frame(width: 7, height: 7)
-                            .shadow(color: engine.targetFPS == 120 ? Color.green : Color.cyan, radius: 3)
                         Text("\(engine.targetFPS) FPS")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
-                            .foregroundColor(engine.targetFPS == 120 ? Color(red: 0.2, green: 0.95, blue: 0.5) : Color.cyan)
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundColor(Color(white: 0.92))
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundColor(Color(white: 0.6))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(Color(white: 0.92))
                     }
-                    .frame(height: 37)
+                    .frame(height: 30)
                     .padding(.horizontal, 9)
-                    .background(Color.black.opacity(0.55))
+                    .background(Color.white.opacity(0.10))
                     .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(engine.targetFPS == 120 ? Color.green.opacity(0.35) : Color.cyan.opacity(0.35), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                 .hoverGrow(1.05)
                 .help("Display Engine Quality: 120 FPS ProMotion / 60 FPS")
 
@@ -10396,7 +11773,7 @@ struct ContentView: View {
                     Divider()
                     Button(action: {
                         engine.saveCurrentSlot()
-                        engine.log("💾 Presets saved to internal memory.")
+                        engine.log("Presets saved to internal memory.")
                     }) {
                         Label("Save Slot to Memory", systemImage: "square.and.arrow.down")
                     }
@@ -10425,38 +11802,40 @@ struct ContentView: View {
                     let slotLetters = ["SLOT A", "SLOT B", "SLOT C", "SLOT D", "SLOT E", "SLOT F", "SLOT G", "SLOT H"]
                     HStack(spacing: 4) {
                         Image(systemName: engine.slots.indices.contains(engine.activeSlot) ? engine.slots[engine.activeSlot].iconName : "folder.fill")
-                            .font(.system(size: 13.5, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                         Text(slotLetters[engine.activeSlot % slotLetters.count])
-                            .font(.system(size: 13, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 9.5, weight: .bold))
+                            .font(.system(size: 12, weight: .semibold))
                     }
-                    .frame(height: 37)
+                    .frame(height: 30)
                     .padding(.horizontal, 11)
-                    .background(Color.white.opacity(0.08))
-                    .foregroundColor(engine.currentTheme.accentPrimary)
+                    .background(Color.white.opacity(0.10))
+                    .foregroundColor(Color(white: 0.92))
                     .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(engine.currentTheme.accentPrimary.opacity(0.35), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                 .hoverGrow(1.05)
+                .tutorialAnchor("toolbar.slot")
 
                 // Modules Manager & Layout Presets
                 HStack(spacing: 2) {
                     Button(action: { engine.toggleRearrangeModulesMode() }) {
                         HStack(spacing: 4) {
                             Image(systemName: engine.isRearrangingModules ? "checkmark.circle.fill" : "square.grid.2x2.fill")
-                                .font(.system(size: 12.5, weight: .bold))
-                            Text(engine.isRearrangingModules ? "DONE (LOCK)" : "MODULES")
-                                .font(.system(size: 13, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(engine.isRearrangingModules ? "Done (Lock)" : "Modules")
+                                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         }
-                        .frame(height: 37)
+                        .frame(height: 30)
                         .padding(.horizontal, 12)
-                        .background(engine.isRearrangingModules ? Color(red: 0.96, green: 0.76, blue: 0.18) : Color.white.opacity(0.08))
-                        .foregroundColor(engine.isRearrangingModules ? .black : engine.currentTheme.accentPrimary)
+                        .background(engine.isRearrangingModules ? Color.yellow : Color.white.opacity(0.10))
+                        .foregroundColor(engine.isRearrangingModules ? .black : Color(white: 0.92))
                         .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(engine.isRearrangingModules ? Color.white : engine.currentTheme.accentPrimary.opacity(0.35), lineWidth: 1))
-                        .shadow(color: engine.isRearrangingModules ? Color(red: 0.96, green: 0.76, blue: 0.18).opacity(0.4) : .clear, radius: 4)
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .hoverGrow(1.05)
@@ -10470,7 +11849,7 @@ struct ContentView: View {
                             Label("Dock All Floating Windows Back to Console", systemImage: "macwindow.and.cursorarrow")
                         }
                         Divider()
-                        Section("LAYOUT PRESETS") {
+                        Section("Layout Presets") {
                             Button(action: { engine.resetModuleLayout() }) {
                                 Label("Reset All Modules to Default Positions", systemImage: "arrow.counterclockwise")
                             }
@@ -10501,15 +11880,18 @@ struct ContentView: View {
                         }
                     } label: {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .frame(width: 20, height: 37)
-                            .background(Color.white.opacity(0.08))
-                            .foregroundColor(engine.currentTheme.accentPrimary)
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 22, height: 30)
+                            .background(Color.white.opacity(0.10))
+                            .foregroundColor(Color(white: 0.92))
                             .clipShape(RoundedRectangle(cornerRadius: 7))
                     }
-                    .menuStyle(.borderlessButton)
+                    .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                     .hoverGrow(1.05)
                 }
+                .tutorialAnchor("toolbar.modules")
 
                 // Quick Terminal Button
                 Button(action: {
@@ -10526,23 +11908,24 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 4) {
                         Image(systemName: "apple.terminal.fill")
-                            .font(.system(size: 12, weight: .bold))
-                        Text("TERMINAL")
-                            .font(.system(size: 13, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Terminal")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         Circle()
                             .fill(engine.protocolEvents.isEmpty ? Color.gray : Color.green)
                             .frame(width: 6.5, height: 6.5)
                     }
-                    .frame(height: 37)
+                    .frame(height: 30)
                     .padding(.horizontal, 11)
-                    .background(engine.spotlightModule == .terminal ? Color.cyan.opacity(0.25) : Color.white.opacity(0.08))
-                    .foregroundColor(engine.spotlightModule == .terminal ? Color.cyan : Color(white: 0.88))
+                    .background(engine.spotlightModule == .terminal ? Color.accentColor.opacity(0.25) : Color.white.opacity(0.10))
+                    .foregroundColor(engine.spotlightModule == .terminal ? Color.accentColor : Color(white: 0.88))
                     .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(engine.spotlightModule == .terminal ? Color.cyan : Color.white.opacity(0.18), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .hoverGrow(1.05)
                 .help("Toggle Protocol Terminal & Packet Monitor")
+                .tutorialAnchor("toolbar.terminal")
 
                 // LED Cycle / Wave Refresh
                 Button(action: {
@@ -10550,26 +11933,21 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 5) {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 11.5, weight: .bold))
-                        Text("LED CYCLE")
-                            .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("LED Cycle")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     }
-                    .frame(height: 37)
+                    .frame(height: 30)
                     .padding(.horizontal, 12)
-                    .background(
-                        LinearGradient(
-                            colors: [Color(red: 0.40, green: 0.22, blue: 0.70), Color(red: 0.18, green: 0.58, blue: 0.72)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
+                    .background(Color.white.opacity(0.10))
                     .foregroundColor(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.18), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .hoverGrow(1.05)
                 .help("Trigger Full Hardware LED Calibration Cycle")
+                .tutorialAnchor("toolbar.ledCycle")
                 .hoverGrow(1.05)
                 .disabled(engine.isRainbowRunning)
 
@@ -10591,7 +11969,7 @@ struct ContentView: View {
                             }
                         }
                         Divider()
-                        Text("★ USER CUSTOM LIGHT SHOWS")
+                        Text("★ User Custom Light Shows")
                         ForEach(engine.customEffects) { cfx in
                             Button(action: {
                                 engine.playCustomEffect(cfx)
@@ -10607,28 +11985,30 @@ struct ContentView: View {
                             }
                         }
                         Divider()
-                        Button("⏹ STOP FX (RESTORE PRESET)") {
+                        Button("Stop FX (Restore Preset)") {
                             engine.stopCustomEffect()
                             engine.applyFXMode(.staticFX)
                         }
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: engine.isPlayingCustomFX ? "wand.and.stars" : (engine.currentFXMode == .staticFX ? "sparkles" : engine.currentFXMode.icon))
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 13, weight: .semibold))
                             Text(engine.isPlayingCustomFX ? "FX: \(engine.activeCustomFXName)" : "FX: \(engine.currentFXMode.rawValue)")
-                                .font(.system(size: 13, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                                 .lineLimit(1)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 9.5, weight: .bold))
+                                .font(.system(size: 12, weight: .semibold))
                         }
-                        .frame(height: 37)
+                        .frame(height: 30)
                         .padding(.horizontal, 11)
-                        .background((engine.currentFXMode == .staticFX && !engine.isPlayingCustomFX) ? Color(red: 0.08, green: 0.25, blue: 0.24) : Color(red: 0.92, green: 0.45, blue: 0.15).opacity(0.88))
-                        .foregroundColor((engine.currentFXMode == .staticFX && !engine.isPlayingCustomFX) ? Color(red: 0.22, green: 0.96, blue: 0.76) : .white)
+                        .background((engine.currentFXMode == .staticFX && !engine.isPlayingCustomFX) ? Color(white: 0.21) : Color.orange.opacity(0.88))
+                        .foregroundColor((engine.currentFXMode == .staticFX && !engine.isPlayingCustomFX) ? Color.accentColor : .white)
                         .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(red: 0.22, green: 0.96, blue: 0.76).opacity(0.5), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                     }
-                    .menuStyle(.borderlessButton)
+                    .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                     .hoverGrow(1.05)
 
                     if engine.currentFXMode != .staticFX || engine.isPlayingCustomFX {
@@ -10637,7 +12017,7 @@ struct ContentView: View {
                             engine.applyFXMode(.staticFX)
                         }) {
                             Image(systemName: "stop.fill")
-                                .font(.system(size: 7.5, weight: .heavy))
+                                .font(.system(size: 11, weight: .semibold))
                                 .frame(width: 30, height: 37)
                                 .background(Color.red.opacity(0.85))
                                 .foregroundColor(.white)
@@ -10648,6 +12028,7 @@ struct ContentView: View {
                         .help("Stop active FX and restore preset LEDs")
                     }
                 }
+                .tutorialAnchor("toolbar.fx")
             }
 
             Spacer(minLength: 4)
@@ -10658,9 +12039,9 @@ struct ContentView: View {
                 HStack(spacing: 1) {
                     Button(action: { engine.zoomOutUI() }) {
                         Image(systemName: "minus.magnifyingglass")
-                            .font(.system(size: 12, weight: .bold))
-                            .frame(width: 34, height: 37)
-                            .background(Color.white.opacity(0.08))
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 32, height: 30)
+                            .background(Color.white.opacity(0.10))
                             .foregroundColor(.white)
                     }
                     .buttonStyle(.plain)
@@ -10670,7 +12051,7 @@ struct ContentView: View {
                         Button(action: { engine.enableAutoFitWindow() }) {
                             HStack {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                Text("AUTO-FIT TO WINDOW")
+                                Text("Auto-Fit to Window")
                                 if engine.autoFitWindow {
                                     Spacer()
                                     Image(systemName: "checkmark")
@@ -10678,10 +12059,10 @@ struct ContentView: View {
                             }
                         }
                         Divider()
-                        ForEach([15, 25, 35, 50, 65, 75, 85, 100, 115, 125, 140, 160, 180, 200], id: \.self) { pct in
+                        ForEach([50, 75, 90, 100, 110, 125, 150, 175, 200], id: \.self) { pct in
                             Button(action: { engine.setManualZoom(CGFloat(pct) / 100.0) }) {
                                 HStack {
-                                    Text("ZOOM \(pct)%")
+                                    Text("\(pct)%")
                                     if !engine.autoFitWindow && Int(round(engine.uiScale * 100)) == pct {
                                         Spacer()
                                         Image(systemName: "checkmark")
@@ -10692,37 +12073,37 @@ struct ContentView: View {
                     } label: {
                         let displayPct = Int(round(engine.lastComputedFitScale * 100))
                         Text("\(displayPct)%")
-                            .font(.system(size: 13, weight: .heavy, design: .monospaced))
-                            .frame(height: 37)
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .frame(height: 30)
                             .padding(.horizontal, 12)
-                            .background(engine.autoFitWindow ? engine.currentTheme.accentPrimary.opacity(0.22) : Color.white.opacity(0.08))
-                            .foregroundColor(engine.currentTheme.accentPrimary)
+                            .background(engine.autoFitWindow ? engine.currentTheme.accentPrimary.opacity(0.22) : Color.white.opacity(0.10))
+                            .foregroundColor(Color(white: 0.92))
                     }
-                    .menuStyle(.borderlessButton)
+                    .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
 
                     Button(action: { engine.zoomInUI() }) {
                         Image(systemName: "plus.magnifyingglass")
-                            .font(.system(size: 12, weight: .bold))
-                            .frame(width: 34, height: 37)
-                            .background(Color.white.opacity(0.08))
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 32, height: 30)
+                            .background(Color.white.opacity(0.10))
                             .foregroundColor(.white)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Zoom In Console")
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.18), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
+                .tutorialAnchor("toolbar.zoom")
 
                 // Themes & Sounds Combined Menu
                 Menu {
-                    Section("CYBER CHASSIS THEMES") {
+                    Section("Appearance") {
                         ForEach(ChassisTheme.allCases.filter { $0 != .customUser }) { th in
                             Button(action: {
                                 engine.currentTheme = th
                                 UserDefaults.standard.set(th.rawValue, forKey: "BitchBoy_ChassisTheme_v2")
-                                if th == .prismRainbow {
-                                    engine.runRainbowWaveRefresh()
-                                }
                                 SoundEffect.presetSwitch.play(with: engine.soundPack)
                             }) {
                                 HStack {
@@ -10737,7 +12118,7 @@ struct ContentView: View {
                         ForEach(engine.customThemes) { customTh in
                             Button(action: { engine.applyCustomTheme(customTh) }) {
                                 HStack {
-                                    Text("★ \(customTh.name)")
+                                    Text(customTh.name)
                                     if engine.currentTheme == .customUser && engine.activeCustomTheme.id == customTh.id {
                                         Spacer()
                                         Image(systemName: "checkmark")
@@ -10752,11 +12133,11 @@ struct ContentView: View {
                                 engine.showCustomThemeStudio = true
                             }
                         }) {
-                            Label("🎨 Custom Theme Studio...", systemImage: "paintpalette.fill")
+                            Label("Custom Theme Studio...", systemImage: "paintpalette.fill")
                         }
                     }
 
-                    Section("AUDIO FEEDBACK SOUND PACKS") {
+                    Section("Audio Feedback Sound Packs") {
                         ForEach(SoundPack.allCases) { pack in
                             Button(action: { engine.setSoundPack(pack) }) {
                                 HStack {
@@ -10774,31 +12155,34 @@ struct ContentView: View {
                                 engine.showCustomSoundStudio = true
                             }
                         }) {
-                            Label("🎙️ Manage Custom Sounds...", systemImage: "waveform.badge.plus")
+                            Label("Manage Custom Sounds...", systemImage: "waveform.badge.plus")
                         }
                     }
                 } label: {
                     HStack(spacing: 3) {
-                        Text("🎨")
+                        Image(systemName: "paintpalette")
                         Text(engine.currentTheme == .customUser ? engine.activeCustomTheme.name : engine.currentTheme.rawValue)
-                            .font(.system(size: 13, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 9.5, weight: .bold))
+                            .font(.system(size: 12, weight: .semibold))
                     }
-                    .frame(height: 37)
+                    .frame(height: 30)
                     .padding(.horizontal, 11)
-                    .background(Color.white.opacity(0.08))
-                    .foregroundColor(engine.currentTheme.accentPrimary)
+                    .background(Color.white.opacity(0.10))
+                    .foregroundColor(Color(white: 0.92))
                     .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.18), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                 .hoverGrow(1.05)
+                .tutorialAnchor("toolbar.theme")
 
                 // Pop Out & Floating Modules Menu
                 Menu {
-                    Section("HARDWARE MODULES") {
+                    Section("Hardware Modules") {
                         Button(action: { engine.popOutModuleToWindow(.keyGrid8x4) }) {
                             HStack {
                                 Label("8x4 Key Grid (32 Keys)", systemImage: "square.grid.4x3.fill")
@@ -10864,7 +12248,7 @@ struct ContentView: View {
                         }
                     }
 
-                    Section("EXPANSION MODULES") {
+                    Section("Expansion Modules") {
                         Button(action: { engine.popOutModuleToWindow(.terminal) }) {
                             HStack {
                                 Label("Protocol Terminal", systemImage: "apple.terminal.fill")
@@ -10941,51 +12325,74 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "macwindow.on.rectangle")
-                            .font(.system(size: 11, weight: .bold))
-                        Text("MODULES")
-                            .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Modules")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         if !engine.detachedModules.isEmpty {
                             Text("\(engine.detachedModules.count)")
-                                .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .padding(.horizontal, 4.5)
                                 .padding(.vertical, 1)
                                 .background(engine.currentTheme.accentPrimary)
-                                .foregroundColor(.black)
+                                .foregroundColor(.white)
                                 .clipShape(Capsule())
                         }
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .bold))
+                            .font(.system(size: 12, weight: .semibold))
                     }
-                    .frame(height: 37)
+                    .frame(height: 30)
                     .padding(.horizontal, 10)
-                    .background(Color.white.opacity(0.08))
-                    .foregroundColor(engine.currentTheme.accentPrimary)
+                    .background(Color.white.opacity(0.10))
+                    .foregroundColor(Color(white: 0.92))
                     .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.18), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                 .hoverGrow(1.05)
                 .help("Pop out any control into its own window or dock back")
+                .tutorialAnchor("toolbar.popout")
 
                 // Window Always-On-Top Pin Button
                 Button(action: { engine.toggleWindowAlwaysOnTop() }) {
                     Image(systemName: engine.isWindowAlwaysOnTop ? "pin.fill" : "pin")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                         .rotationEffect(.degrees(engine.isWindowAlwaysOnTop ? 0 : 45))
-                        .frame(width: 37, height: 37)
-                        .background(engine.isWindowAlwaysOnTop ? engine.currentTheme.accentPrimary : Color.white.opacity(0.08))
-                        .foregroundColor(engine.isWindowAlwaysOnTop ? .black : engine.currentTheme.accentPrimary)
+                        .frame(width: 30, height: 30)
+                        .background(engine.isWindowAlwaysOnTop ? engine.currentTheme.accentPrimary : Color.white.opacity(0.10))
+                        .foregroundColor(Color(white: 0.92))
                         .clipShape(RoundedRectangle(cornerRadius: 7))
                         .overlay(
                             RoundedRectangle(cornerRadius: 7)
-                                .stroke(engine.isWindowAlwaysOnTop ? Color.white.opacity(0.6) : Color.white.opacity(0.18), lineWidth: 1)
+                                .stroke(Color.white.opacity(0.08), lineWidth: 1)
                         )
-                        .shadow(color: engine.isWindowAlwaysOnTop ? engine.currentTheme.accentPrimary.opacity(0.6) : .clear, radius: 6)
                 }
                 .buttonStyle(.plain)
                 .hoverGrow(1.05)
                 .help("Toggle Window Always On Top")
+                .tutorialAnchor("toolbar.pin")
                 .accessibilityLabel(engine.isWindowAlwaysOnTop ? "Unpin window from floating on top" : "Keep window always on top")
+
+                // Tutorial Button: step-by-step guide to every feature
+                Button(action: { withAnimation { showTutorial.toggle() } }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "graduationcap.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Tutorial")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    }
+                    .frame(height: 30)
+                    .padding(.horizontal, 10)
+                    .background(Color.white.opacity(0.10))
+                    .foregroundColor(Color(white: 0.92))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.08), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .hoverGrow(1.05)
+                .help("Interactive step-by-step tutorial of every feature")
+                .tutorialAnchor("toolbar.tutorial")
 
                 // Hardware Designer & Studio Signature Badge (opens the creator card)
                 Button(action: {
@@ -10993,28 +12400,26 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 5) {
                         Image(systemName: "cpu")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(engine.currentTheme.accentPrimary)
-                        Text("TAYLOR FOSSEN")
-                            .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
-                            .foregroundColor(isHoveringLoveBadge ? .white : Color(white: 0.85))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(Color(white: 0.92))
+                        Text("Taylor Fossen")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundColor(isHoveringLoveBadge ? .white : Color(white: 0.92))
                     }
-                    .frame(height: 37)
+                    .frame(height: 30)
                     .padding(.horizontal, 12)
                     .background(
                         Capsule()
-                            .fill(isHoveringLoveBadge ? engine.currentTheme.accentPrimary.opacity(0.25) : Color.black.opacity(0.48))
+                            .fill(isHoveringLoveBadge ? engine.currentTheme.accentPrimary.opacity(0.25) : Color.white.opacity(0.10))
                     )
                     .overlay(
                         Capsule()
-                            .stroke(isHoveringLoveBadge ? engine.currentTheme.accentPrimary : Color.white.opacity(0.18), lineWidth: 1.0)
+                            .stroke(Color.white.opacity(0.08), lineWidth: 1.0)
                     )
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .shadow(color: isHoveringLoveBadge ? engine.currentTheme.accentPrimary.opacity(0.5) : Color.clear, radius: 8)
-                .scaleEffect(isHoveringLoveBadge ? 1.03 : 1.0)
-                .animation(.easeInOut(duration: 0.18), value: isHoveringLoveBadge)
+                                .animation(.easeInOut(duration: 0.18), value: isHoveringLoveBadge)
                 .onHover { isHoveringLoveBadge = $0 }
                 .help("BitchBoy Hardware & DSP Architecture Designed by Taylor Fossen")
                 .accessibilityLabel("Made by Taylor Fossen")
@@ -11022,7 +12427,7 @@ struct ContentView: View {
             }
 
         }
-        .frame(width: width)
+        .frame(minWidth: width)
     }
 
     // ------------------------------------------------------------------------
@@ -11030,38 +12435,12 @@ struct ContentView: View {
     // ------------------------------------------------------------------------
     private func mainHardwareFaceplate(effLeftW: CGFloat, effRightW: CGFloat, chassisWidth: CGFloat) -> some View {
         ZStack(alignment: .top) {
-            // Chassis Surface
-            RoundedRectangle(cornerRadius: 20)
+            // Chassis surface with a single hairline edge
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(engine.currentTheme.pcbBackground)
 
-            // Metallic Bezel
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(
-                    engine.currentTheme.isRainbow
-                        ? AnyShapeStyle(engine.currentTheme.rainbowGradient)
-                        : AnyShapeStyle(LinearGradient(
-                            colors: engine.currentTheme.outerBezelColors,
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )),
-                    lineWidth: 5.5
-                )
-
-            // Metallic Screws in Bezel Corners
-            VStack {
-                HStack {
-                    ScrewRivetView(size: 12)
-                    Spacer()
-                    ScrewRivetView(size: 12)
-                }
-                Spacer()
-                HStack {
-                    ScrewRivetView(size: 12)
-                    Spacer()
-                    ScrewRivetView(size: 12)
-                }
-            }
-            .padding(8)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
 
             // FULL-CHASSIS HARDWARE CONSOLE: LEFT WING + CENTER BITCHBOY MATRIX + RIGHT WING
             HStack(alignment: .top, spacing: 0) {
@@ -11081,6 +12460,7 @@ struct ContentView: View {
                         }
                         .frame(width: effLeftW)
                         .frame(height: engine.chassisContentHeight, alignment: .top)
+                        .onDrop(of: [.plainText], delegate: ZoneDropDelegate(targetZone: .leftWing, engine: engine))
 
                         WingHorizontalResizeDivider(width: $engine.leftWingWidth, isLeft: true)
                     }
@@ -11093,22 +12473,24 @@ struct ContentView: View {
                         // LEFT COLUMN: 8x4 Grid + 1x8 Strip + Spaced Down 8 Vertical Faders (Width: 486)
                         VStack(alignment: .leading, spacing: 0) {
                             section1KeyGrid8x4
+                                .tutorialAnchor(StudioModuleID.keyGrid8x4.tutorialAnchorID)
                                 .padding(.bottom, 8)
                             section2KeyStrip1x8
+                                .tutorialAnchor(StudioModuleID.keyStrip1x8.tutorialAnchorID)
                                 .padding(.bottom, 16)
 
                             // Console Demarcation Gutter (spaces the faders down!)
                             HStack(spacing: 6) {
-                                Rectangle().fill(Color.white.opacity(0.12)).frame(height: 1)
-                                Text("MASTER MIXING TIER // 8 DUAL-RAIL FADERS")
-                                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                                    .foregroundColor(Color.white.opacity(0.35))
-                                Rectangle().fill(Color.white.opacity(0.12)).frame(height: 1)
+                                Text("Faders")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(Color(white: 0.55))
+                                Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
                             }
                             .padding(.horizontal, 4)
                             .padding(.bottom, 10)
 
                             section4VerticalFaders
+                                .tutorialAnchor(StudioModuleID.verticalFaders.tutorialAnchorID)
                         }
                         .frame(width: 486)
 
@@ -11118,16 +12500,18 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             section5HorizontalFaders
                                 .frame(width: 280)
+                                .tutorialAnchor(StudioModuleID.horizontalFaders.tutorialAnchorID)
 
                             // Glowing BitchBoy Mascot Logo
                             BitchBoyGlowingLogoView(auraColor: engine.currentTheme.accentPrimary) {
                                 SoundEffect.mascotSqueak.play(with: engine.soundPack)
-                                engine.log("✨ BITCHBOY LOGO ACTIVATED")
+                                engine.log("BITCHBOY LOGO ACTIVATED")
                             }
                             .frame(width: 280, height: 58, alignment: .center)
 
                             centerInspectorHUD
                                 .frame(width: 280, height: 360)
+                                .tutorialAnchor("hud")
                         }
                         .frame(width: 280)
 
@@ -11137,9 +12521,11 @@ struct ContentView: View {
                         VStack(alignment: .center, spacing: 10) {
                             section6RotaryKnobs
                                 .frame(width: 226)
+                                .tutorialAnchor(StudioModuleID.rotaryKnobs.tutorialAnchorID)
 
                             section3KeypadAndMascot
                                 .frame(width: 226)
+                                .tutorialAnchor(StudioModuleID.keypad3x3.tutorialAnchorID)
                         }
                         .frame(width: 226)
                     }
@@ -11150,10 +12536,10 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 5) {
                                 Image(systemName: "rectangle.bottomthird.inset.filled")
-                                    .font(.system(size: 12, weight: .bold))
+                                    .font(.system(size: 13, weight: .semibold))
                                     .foregroundColor(engine.currentTheme.accentPrimary)
-                                Text("CONSOLE EXPANSION BAY // BOTTOM RACK")
-                                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                Text("Console Expansion Bay · Bottom Rack")
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                     .foregroundColor(engine.currentTheme.headerText)
                                 Spacer()
                             }
@@ -11212,6 +12598,7 @@ struct ContentView: View {
                         }
                         .frame(width: effRightW)
                         .frame(height: engine.chassisContentHeight, alignment: .top)
+                        .onDrop(of: [.plainText], delegate: ZoneDropDelegate(targetZone: .rightWing, engine: engine))
                     }
                     .frame(width: effRightW + 24, alignment: .trailing)
                 }
@@ -11228,10 +12615,10 @@ struct ContentView: View {
         VStack(spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "rectangle.bottomthird.inset.filled")
-                    .font(.system(size: 9.5, weight: .bold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(engine.currentTheme.accentPrimary)
-                Text("CONSOLE EXPANSION BAY // BOTTOM RACK READY")
-                    .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                Text("Console Expansion Bay · Bottom Rack Ready")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
                 Spacer()
                 Menu {
@@ -11245,30 +12632,32 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "plus.circle.fill")
-                        Text("DOCK MODULE HERE")
+                        Text("Dock Module Here")
                     }
-                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.accentPrimary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(Color.white.opacity(0.08))
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                 .hoverGrow(1.06)
             }
             .padding(.horizontal, 4)
 
             VStack(spacing: 6) {
                 Image(systemName: "arrow.down.and.line.horizontal.and.arrow.up")
-                    .font(.system(size: 14))
+                    .font(.system(size: 15))
                     .foregroundColor(engine.currentTheme.accentPrimary.opacity(0.6))
-                Text("BOTTOM RACK EXPANSION BAY")
-                    .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                Text("Bottom Rack Expansion Bay")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                 Text("Drag any module here from wings, or use the menu above to dock a module in this space")
-                    .font(.system(size: 7, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.55))
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.70))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.vertical, 14)
@@ -11332,15 +12721,31 @@ struct ContentView: View {
 
     private func moduleHeaderControls(for module: StudioModuleID) -> some View {
         HStack(spacing: 3) {
+            // Drag handle: grab to move this module anywhere, no Rearrange mode required
+            if !module.isHardwareModule && !engine.detachedModules.contains(module) && engine.spotlightModule != module {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(Color(white: 0.6))
+                    .frame(width: 24, height: 22)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .contentShape(Rectangle())
+                    .onDrag {
+                        engine.draggingModule = module
+                        return NSItemProvider(object: module.rawValue as NSString)
+                    }
+                    .help("Drag to move this module to another position or column")
+                    .accessibilityLabel("Move module")
+            }
+
             // Dynamic Size Preset Quick-Cycle Button (Uniform 72x19 box in every module)
             Button(action: {
                 engine.cycleModuleSizePreset(module)
             }) {
                 HStack(spacing: 2.5) {
                     Image(systemName: "arrow.up.and.down")
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: 12, weight: .semibold))
                     Text(engine.moduleSizePresetLabel(module))
-                        .font(.system(size: 10, weight: .semibold, design: .default))
+                        .font(.system(size: 12, weight: .semibold, design: .default))
                         .lineLimit(1)
                 }
                 .foregroundColor(engine.currentTheme.accentPrimary)
@@ -11366,18 +12771,18 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 2.5) {
                         Image(systemName: "arrow.left.and.right")
-                            .font(.system(size: 9.5, weight: .bold))
+                            .font(.system(size: 12, weight: .semibold))
                         Text(engine.moduleWidthPresetLabel(module))
-                            .font(.system(size: 10, weight: .semibold, design: .default))
+                            .font(.system(size: 12, weight: .semibold, design: .default))
                             .lineLimit(1)
                     }
-                    .foregroundColor(Color(red: 0.96, green: 0.76, blue: 0.18))
+                    .foregroundColor(Color.yellow)
                     .frame(height: 22)
                     .padding(.horizontal, 6)
-                    .background(Color(red: 0.96, green: 0.76, blue: 0.18).opacity(0.18))
+                    .background(Color.yellow.opacity(0.18))
                     .overlay(
                         RoundedRectangle(cornerRadius: 3.5)
-                            .stroke(Color(red: 0.96, green: 0.76, blue: 0.18).opacity(0.4), lineWidth: 0.8)
+                            .stroke(Color.yellow.opacity(0.4), lineWidth: 0.8)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 3.5))
                 }
@@ -11390,7 +12795,7 @@ struct ContentView: View {
 
             // Placement Menu Button (Move anywhere there is space!)
             Menu {
-                Section("PLACEMENT ZONE") {
+                Section("Placement Zone") {
                     Button(action: { engine.moveModuleToZone(module, zone: .leftWing) }) {
                         Label("Left Wing", systemImage: "sidebar.left")
                     }
@@ -11408,7 +12813,7 @@ struct ContentView: View {
                         Label("Center in Spotlight", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                 }
-                Section("REORDER IN ZONE") {
+                Section("Reorder in Zone") {
                     Button(action: { engine.moveModuleWithinZone(module, direction: -1) }) {
                         Label("Move Up / Left", systemImage: "arrow.up")
                     }
@@ -11416,14 +12821,14 @@ struct ContentView: View {
                         Label("Move Down / Right", systemImage: "arrow.down")
                     }
                 }
-                Section("HEIGHT PRESETS") {
+                Section("Height Presets") {
                     Button("Compact (210 px)") { engine.setModuleHeight(module, height: 210, save: true) }
                     Button("Standard (340 px)") { engine.setModuleHeight(module, height: 340, save: true) }
                     Button("Expanded (480 px)") { engine.setModuleHeight(module, height: 480, save: true) }
                     Button("Reset to Default") { engine.resetModuleHeight(module) }
                 }
                 if engine.currentZone(of: module) == .bottomRack {
-                    Section("WIDTH PRESETS (BOTTOM RACK)") {
+                    Section("Width Presets (Bottom Rack)") {
                         Button("Compact (320 px)") { engine.setModuleWidth(module, width: 320, save: true) }
                         Button("Half Rack (435 px)") { engine.setModuleWidth(module, width: 435, save: true) }
                         Button("Wide (620 px)") { engine.setModuleWidth(module, width: 620, save: true) }
@@ -11432,13 +12837,15 @@ struct ContentView: View {
                 }
             } label: {
                 Image(systemName: "square.split.bottomrightquarter")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(Color(white: 0.90))
                     .frame(width: 22, height: 22)
                     .background(Color.white.opacity(0.1))
                     .clipShape(RoundedRectangle(cornerRadius: 3.5))
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
             .hoverGrow(1.08)
             .help("Move or Resize Module")
             .fixedSize(horizontal: true, vertical: false)
@@ -11449,8 +12856,8 @@ struct ContentView: View {
                 engine.toggleSpotlightModule(module)
             }) {
                 Image(systemName: engine.spotlightModule == module ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(engine.spotlightModule == module ? .black : engine.currentTheme.accentPrimary)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(engine.spotlightModule == module ? .white : engine.currentTheme.accentPrimary)
                     .frame(width: 22, height: 22)
                     .background(engine.spotlightModule == module ? engine.currentTheme.accentPrimary : Color.white.opacity(0.1))
                     .clipShape(RoundedRectangle(cornerRadius: 3.5))
@@ -11468,7 +12875,7 @@ struct ContentView: View {
                     engine.popOutModuleToWindow(module)
                 }) {
                     Image(systemName: "macwindow.badge.plus")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(Color(white: 0.90))
                         .frame(width: 28, height: 22)
                         .background(Color.white.opacity(0.12))
@@ -11521,32 +12928,26 @@ struct ContentView: View {
                 detachedModulePlaceholderCard(for: mod)
                     .frame(width: cardWidth)
             } else {
-                VStack(spacing: 0) {
-                    // Module Content (Internally scrollable so NOTHING ever cuts off!)
-                    moduleContentView(for: mod)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .clipped()
+                LiveModuleHeightFrame(resize: engine.liveResize, module: mod, committedHeight: targetHeight) {
+                    VStack(spacing: 0) {
+                        // Module Content (Internally scrollable so NOTHING ever cuts off!)
+                        moduleContentView(for: mod)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .clipped()
+                            .tutorialAnchor(mod.tutorialAnchorID)
 
-                    // Interactive Bottom Drag-to-Resize Handle Bar
-                    moduleResizeHandleBar(for: mod, currentHeight: targetHeight, zone: zone)
+                        // Interactive Bottom Drag-to-Resize Handle Bar
+                        moduleResizeHandleBar(for: mod, currentHeight: targetHeight, zone: zone)
+                    }
+                    .frame(width: cardWidth)
                 }
-                .frame(width: cardWidth)
-                .frame(height: targetHeight)
-                .background(Color(red: 0.10, green: 0.12, blue: 0.15).opacity(0.85))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .background(Color.white.opacity(0.035))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(
-                            engine.isRearrangingModules
-                                ? AnyShapeStyle(Color(red: 0.96, green: 0.76, blue: 0.18))
-                                : (engine.currentTheme.isRainbow
-                                    ? AnyShapeStyle(engine.currentTheme.rainbowGradient)
-                                    : AnyShapeStyle(LinearGradient(
-                                        colors: [Color.white.opacity(0.22), Color.white.opacity(0.06)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ))),
-                            style: StrokeStyle(lineWidth: engine.isRearrangingModules ? 2.0 : 1.0, dash: engine.isRearrangingModules ? [6, 4] : [])
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(
+                            engine.isRearrangingModules ? Color.accentColor.opacity(0.8) : Color.white.opacity(0.08),
+                            style: StrokeStyle(lineWidth: 1, dash: engine.isRearrangingModules ? [5, 4] : [])
                         )
                 )
             }
@@ -11564,11 +12965,11 @@ struct ContentView: View {
                         engine.draggingModule = mod
                         return NSItemProvider(object: mod.rawValue as NSString)
                     }
-                    .onDrop(of: [.plainText], delegate: ModuleSlotDropDelegate(targetModule: mod, engine: engine))
             } else {
                 cardBase
             }
         }
+        .onDrop(of: [.plainText], delegate: ModuleSlotDropDelegate(targetModule: mod, engine: engine))
     }
 
     struct WingHorizontalResizeDivider: View {
@@ -11588,15 +12989,14 @@ struct ContentView: View {
                     .frame(width: 14)
 
                 Rectangle()
-                    .fill(isHovered ? Color.cyan.opacity(0.9) : Color.white.opacity(0.12))
+                    .fill(isHovered ? Color.accentColor.opacity(0.9) : Color.white.opacity(0.12))
                     .frame(width: isHovered ? 2 : 1)
 
                 VStack(spacing: 3) {
-                    Circle().fill(isHovered ? Color.cyan : Color.white.opacity(0.35)).frame(width: 3, height: 3)
-                    Capsule().fill(isHovered ? Color.cyan : Color.white.opacity(0.25)).frame(width: 3, height: 26)
-                    Circle().fill(isHovered ? Color.cyan : Color.white.opacity(0.35)).frame(width: 3, height: 3)
+                    Circle().fill(isHovered ? Color.accentColor : Color.white.opacity(0.35)).frame(width: 3, height: 3)
+                    Capsule().fill(isHovered ? Color.accentColor : Color.white.opacity(0.25)).frame(width: 3, height: 26)
+                    Circle().fill(isHovered ? Color.accentColor : Color.white.opacity(0.35)).frame(width: 3, height: 3)
                 }
-                .shadow(color: isHovered ? Color.cyan.opacity(0.8) : Color.clear, radius: 4)
             }
             .frame(width: 14)
             .contentShape(Rectangle())
@@ -11635,8 +13035,8 @@ struct ContentView: View {
 
     private func moduleResizeHandleBar(for mod: StudioModuleID, currentHeight: CGFloat, zone: ModuleZone) -> some View {
         HStack(spacing: 4) {
-            Text("↕ RESIZE")
-                .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
+            Text("↕ Resize")
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .foregroundColor(Color(white: 0.70))
 
             Spacer()
@@ -11651,9 +13051,9 @@ struct ContentView: View {
                 Button(action: {
                     engine.cycleModuleWidthPreset(mod)
                 }) {
-                    Text("WIDTH: \(engine.moduleWidthPresetLabel(mod))")
-                        .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
-                        .foregroundColor(Color(red: 0.96, green: 0.76, blue: 0.18))
+                    Text("Width: \(engine.moduleWidthPresetLabel(mod))")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundColor(Color.yellow)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
                         .background(Color.white.opacity(0.14))
@@ -11663,12 +13063,15 @@ struct ContentView: View {
                 .help("Cycle width preset in Bottom Rack (Compact / Half / Wide / Full)")
             }
 
-            Text("\(Int(currentHeight))PX")
-                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                .foregroundColor(engine.currentTheme.accentPrimary.opacity(0.95))
+            LiveModuleHeightLabel(
+                resize: engine.liveResize,
+                module: mod,
+                committedHeight: currentHeight,
+                color: engine.currentTheme.accentPrimary.opacity(0.95)
+            )
 
             Image(systemName: "arrow.up.left.and.arrow.down.right")
-                .font(.system(size: 10.5, weight: .bold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(engine.currentTheme.accentPrimary)
         }
         .padding(.horizontal, 8)
@@ -11678,17 +13081,14 @@ struct ContentView: View {
         .gesture(
             DragGesture(minimumDistance: 1)
                 .onChanged { val in
-                    if resizingModule != mod {
-                        resizingModule = mod
-                        dragInitialHeight = currentHeight
-                    }
-                    let newH = max(160, min(650, dragInitialHeight + val.translation.height))
-                    engine.setModuleHeight(mod, height: newH, save: false)
+                    // Only the dragged card observes this, so the rest of the console stays still.
+                    engine.liveResize.update(mod, committedHeight: currentHeight, dragOffset: val.translation.height)
                 }
                 .onEnded { val in
-                    let newH = max(160, min(650, dragInitialHeight + val.translation.height))
-                    engine.setModuleHeight(mod, height: newH, save: true)
-                    resizingModule = nil
+                    engine.liveResize.update(mod, committedHeight: currentHeight, dragOffset: val.translation.height)
+                    // Commit once; this is the single full-layout pass for the whole drag.
+                    engine.setModuleHeight(mod, height: engine.liveResize.height, save: true)
+                    engine.liveResize.end()
                 }
         )
         .onTapGesture(count: 2) {
@@ -11700,44 +13100,44 @@ struct ContentView: View {
     private func moduleRearrangeActionBar(for mod: StudioModuleID, currentZone: ModuleZone) -> some View {
         HStack(spacing: 3) {
             Image(systemName: "hand.draw.fill")
-                .font(.system(size: 8.5, weight: .bold))
-                .foregroundColor(Color(red: 0.96, green: 0.78, blue: 0.22))
-            Text("MOVE:")
-                .font(.system(size: 9, weight: .bold, design: .default))
-                .foregroundColor(Color(red: 0.96, green: 0.78, blue: 0.22))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(Color.yellow)
+            Text("Move:")
+                .font(.system(size: 12, weight: .semibold, design: .default))
+                .foregroundColor(Color.yellow)
 
             Spacer(minLength: 2)
 
             Button("⇦ LW") { engine.moveModuleToZone(mod, zone: .leftWing) }
                 .buttonStyle(.plain)
-                .font(.system(size: 9, weight: .semibold, design: .default))
+                .font(.system(size: 12, weight: .semibold, design: .default))
                 .padding(.horizontal, 4.5)
                 .padding(.vertical, 2)
-                .background(currentZone == .leftWing ? Color(red: 0.96, green: 0.76, blue: 0.18) : Color.white.opacity(0.12))
+                .background(currentZone == .leftWing ? Color.yellow : Color.white.opacity(0.12))
                 .foregroundColor(currentZone == .leftWing ? .black : .white)
                 .clipShape(RoundedRectangle(cornerRadius: 3))
 
             Button("⇨ RW") { engine.moveModuleToZone(mod, zone: .rightWing) }
                 .buttonStyle(.plain)
-                .font(.system(size: 9, weight: .semibold, design: .default))
+                .font(.system(size: 12, weight: .semibold, design: .default))
                 .padding(.horizontal, 4.5)
                 .padding(.vertical, 2)
-                .background(currentZone == .rightWing ? Color(red: 0.96, green: 0.76, blue: 0.18) : Color.white.opacity(0.12))
+                .background(currentZone == .rightWing ? Color.yellow : Color.white.opacity(0.12))
                 .foregroundColor(currentZone == .rightWing ? .black : .white)
                 .clipShape(RoundedRectangle(cornerRadius: 3))
 
-            Button("⇩ RACK") { engine.moveModuleToZone(mod, zone: .bottomRack) }
+            Button("⇩ Rack") { engine.moveModuleToZone(mod, zone: .bottomRack) }
                 .buttonStyle(.plain)
-                .font(.system(size: 9, weight: .semibold, design: .default))
+                .font(.system(size: 12, weight: .semibold, design: .default))
                 .padding(.horizontal, 4.5)
                 .padding(.vertical, 2)
-                .background(currentZone == .bottomRack ? Color(red: 0.96, green: 0.76, blue: 0.18) : Color.white.opacity(0.12))
+                .background(currentZone == .bottomRack ? Color.yellow : Color.white.opacity(0.12))
                 .foregroundColor(currentZone == .bottomRack ? .black : .white)
                 .clipShape(RoundedRectangle(cornerRadius: 3))
 
             Button(action: { engine.popOutModuleToWindow(mod) }) {
                 Image(systemName: "macwindow.badge.plus")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3.5)
                     .background(engine.currentTheme.accentPrimary.opacity(0.28))
@@ -11752,7 +13152,7 @@ struct ContentView: View {
         .padding(.vertical, 2.5)
         .background(Color.black.opacity(0.78))
         .clipShape(RoundedRectangle(cornerRadius: 5))
-        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(red: 0.96, green: 0.76, blue: 0.18), lineWidth: 0.8))
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.yellow, lineWidth: 0.8))
     }
 
     private func dropTargetCard(forZone zone: ModuleZone) -> some View {
@@ -11763,23 +13163,23 @@ struct ContentView: View {
         }) {
             VStack(spacing: 4) {
                 Image(systemName: "plus.circle.dashed")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundColor(Color(red: 0.96, green: 0.76, blue: 0.18))
-                Text("+ EXPANSION SLOT: \(zone.displayName)")
-                    .font(.system(size: 10.5, weight: .bold, design: .default))
-                    .foregroundColor(Color(red: 0.96, green: 0.76, blue: 0.18))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(Color.yellow)
+                Text("+ Expansion Slot: \(zone.displayName)")
+                    .font(.system(size: 12, weight: .semibold, design: .default))
+                    .foregroundColor(Color.yellow)
                 Text("Drag module here or tap ⇦ LW / ⇨ RW / ⇩ RACK on any card")
-                    .font(.system(size: 9, weight: .regular, design: .default))
+                    .font(.system(size: 12, weight: .regular, design: .default))
                     .foregroundColor(Color.white.opacity(0.6))
             }
             .padding(.vertical, 16)
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity)
-            .background(Color(red: 0.96, green: 0.76, blue: 0.18).opacity(0.06))
+            .background(Color.yellow.opacity(0.06))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .strokeBorder(style: StrokeStyle(lineWidth: 1.4, dash: [6, 4]))
-                    .foregroundColor(Color(red: 0.96, green: 0.76, blue: 0.18).opacity(0.75))
+                    .foregroundColor(Color.yellow.opacity(0.75))
             )
             .clipShape(RoundedRectangle(cornerRadius: 10))
         }
@@ -11791,14 +13191,14 @@ struct ContentView: View {
         VStack(spacing: 8) {
             HStack {
                 Image(systemName: mod.iconName)
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(engine.currentTheme.accentPrimary)
                 Text(mod.rawValue)
-                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
                 Spacer()
-                Text("POPPED OUT")
-                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                Text("Popped Out")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2.5)
                     .background(engine.currentTheme.accentPrimary.opacity(0.22))
@@ -11808,10 +13208,10 @@ struct ContentView: View {
 
             VStack(spacing: 6) {
                 Image(systemName: "macwindow.on.rectangle")
-                    .font(.system(size: 20))
+                    .font(.system(size: 22))
                     .foregroundColor(engine.currentTheme.accentPrimary.opacity(0.85))
-                Text("ACTIVE IN FLOATING WINDOW")
-                    .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                Text("Active in Floating Window")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
 
                 HStack(spacing: 6) {
@@ -11820,9 +13220,9 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 3) {
                             Image(systemName: "macwindow")
-                            Text("FOCUS WINDOW")
+                            Text("Focus Window")
                         }
-                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(Color.white.opacity(0.12))
@@ -11836,13 +13236,13 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.down.left.square.fill")
-                            Text("DOCK BACK HERE")
+                            Text("Dock Back Here")
                         }
-                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(engine.currentTheme.accentPrimary)
-                        .foregroundColor(.black)
+                        .foregroundColor(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                     }
                     .buttonStyle(.plain)
@@ -11911,16 +13311,16 @@ struct ContentView: View {
                 // Header
                 HStack(spacing: 10) {
                     Image(systemName: "waveform.badge.plus")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(engine.currentTheme.accentPrimary)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("CUSTOM SOUND STUDIO // UPLOAD YOUR OWN AUDIO")
-                            .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                        Text("Custom Sound Studio · Upload Your Own Audio")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .foregroundColor(.white)
                         Text("Upload .WAV, .MP3, .AIFF, or .M4A sounds for any BitchBoy hardware or UI event")
-                            .font(.system(size: 8, weight: .medium, design: .monospaced))
-                            .foregroundColor(Color(white: 0.68))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundColor(Color(white: 0.78))
                     }
 
                     Spacer()
@@ -11930,13 +13330,13 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.counterclockwise")
-                            Text("RESET ALL")
+                            Text("Reset All")
                         }
-                        .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(Color.red.opacity(0.22))
-                        .foregroundColor(Color(red: 1.0, green: 0.6, blue: 0.6))
+                        .foregroundColor(Color(white: 0.92))
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
@@ -11948,13 +13348,13 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 4) {
                             Image(systemName: "xmark.circle.fill")
-                            Text("DONE")
+                            Text("Done")
                         }
-                        .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(engine.currentTheme.accentPrimary)
-                        .foregroundColor(.black)
+                        .foregroundColor(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
@@ -11962,8 +13362,8 @@ struct ContentView: View {
 
                 // Active Sound Pack Selector Row
                 HStack(spacing: 6) {
-                    Text("ACTIVE SOUND MODE:")
-                        .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                    Text("Active Sound Mode:")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.headerText)
 
                     ForEach(SoundPack.allCases) { pack in
@@ -11971,11 +13371,11 @@ struct ContentView: View {
                             engine.setSoundPack(pack)
                         }) {
                             Text(pack.rawValue)
-                                .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
                                 .background(engine.soundPack == pack ? engine.currentTheme.accentPrimary : Color.white.opacity(0.1))
-                                .foregroundColor(engine.soundPack == pack ? .black : .white)
+                                .foregroundColor(engine.soundPack == pack ? .white : .white)
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                         }
                         .buttonStyle(.plain)
@@ -11991,7 +13391,7 @@ struct ContentView: View {
                         let uploadedName = CustomSoundBank.shared.fileName(for: sfx)
                         HStack(spacing: 10) {
                             Image(systemName: sfx.iconName)
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(uploadedName != nil ? engine.currentTheme.accentPrimary : Color(white: 0.6))
                                 .frame(width: 24, height: 24)
                                 .background(Color.white.opacity(0.08))
@@ -11999,15 +13399,15 @@ struct ContentView: View {
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(sfx.displayName)
-                                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                     .foregroundColor(.white)
                                 HStack(spacing: 4) {
                                     Circle()
                                         .fill(uploadedName != nil ? Color.green : Color.gray)
                                         .frame(width: 5, height: 5)
-                                    Text(uploadedName != nil ? "CUSTOM FILE: \(uploadedName!)" : "Built-in Synth Default")
-                                        .font(.system(size: 7.5, weight: .bold, design: .monospaced))
-                                        .foregroundColor(uploadedName != nil ? Color(red: 0.35, green: 0.98, blue: 0.75) : Color(white: 0.55))
+                                    Text(uploadedName != nil ? "Custom File: \(uploadedName!)" : "Built-in Synth Default")
+                                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                        .foregroundColor(uploadedName != nil ? Color.accentColor : Color(white: 0.55))
                                         .lineLimit(1)
                                 }
                             }
@@ -12019,9 +13419,9 @@ struct ContentView: View {
                             }) {
                                 HStack(spacing: 3) {
                                     Image(systemName: "play.fill")
-                                    Text("PREVIEW")
+                                    Text("Preview")
                                 }
-                                .font(.system(size: 7, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
                                 .background(Color.white.opacity(0.12))
@@ -12035,13 +13435,13 @@ struct ContentView: View {
                             }) {
                                 HStack(spacing: 4) {
                                     Image(systemName: "folder.fill.badge.plus")
-                                    Text(uploadedName != nil ? "CHANGE AUDIO..." : "UPLOAD AUDIO...")
+                                    Text(uploadedName != nil ? "Change Audio..." : "Upload Audio...")
                                 }
-                                .font(.system(size: 7, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
                                 .background(engine.currentTheme.accentPrimary)
-                                .foregroundColor(.black)
+                                .foregroundColor(.white)
                                 .clipShape(RoundedRectangle(cornerRadius: 5))
                             }
                             .buttonStyle(.plain)
@@ -12051,10 +13451,10 @@ struct ContentView: View {
                                     engine.clearCustomSoundFile(for: sfx)
                                 }) {
                                     Image(systemName: "trash.fill")
-                                        .font(.system(size: 8))
+                                        .font(.system(size: 11))
                                         .padding(5)
                                         .background(Color.red.opacity(0.25))
-                                        .foregroundColor(Color(red: 1.0, green: 0.55, blue: 0.55))
+                                        .foregroundColor(Color(white: 0.92))
                                         .clipShape(RoundedRectangle(cornerRadius: 5))
                                 }
                                 .buttonStyle(.plain)
@@ -12076,13 +13476,13 @@ struct ContentView: View {
             .frame(width: 560)
             .background(
                 RoundedRectangle(cornerRadius: 16)
-                    .fill(Color(red: 0.03, green: 0.14, blue: 0.12).opacity(0.97))
+                    .fill(Color(white: 0.12).opacity(0.97))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16)
                     .stroke(engine.currentTheme.accentPrimary, lineWidth: 1.8)
             )
-            .shadow(color: engine.currentTheme.accentPrimary.opacity(0.55), radius: 26, x: 0, y: 8)
+            .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
             .shadow(color: Color.black.opacity(0.9), radius: 34, x: 0, y: 14)
         }
     }
@@ -12104,16 +13504,16 @@ struct ContentView: View {
                 // Header
                 HStack(spacing: 10) {
                     Image(systemName: "paintpalette.fill")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(engine.currentTheme.accentPrimary)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("CUSTOM THEME STUDIO // GLOW CYBER CHASSIS BUILDER")
-                            .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                        Text("Custom Theme Studio · Glow Cyber Chassis Builder")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .foregroundColor(.white)
                         Text("Craft custom glowing PCB, bezel gradients, and neon silkscreen aesthetics")
-                            .font(.system(size: 8, weight: .medium, design: .monospaced))
-                            .foregroundColor(Color(white: 0.68))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundColor(Color(white: 0.78))
                     }
 
                     Spacer()
@@ -12123,9 +13523,9 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 3) {
                             Image(systemName: "plus.circle.fill")
-                            Text("NEW THEME")
+                            Text("New Theme")
                         }
-                        .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(Color.white.opacity(0.12))
@@ -12139,9 +13539,9 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 3) {
                             Image(systemName: "doc.on.doc.fill")
-                            Text("DUPLICATE")
+                            Text("Duplicate")
                         }
-                        .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(Color.white.opacity(0.12))
@@ -12155,10 +13555,10 @@ struct ContentView: View {
                             engine.deleteActiveCustomTheme()
                         }) {
                             Image(systemName: "trash.fill")
-                                .font(.system(size: 8.5))
+                                .font(.system(size: 12))
                                 .padding(5)
                                 .background(Color.red.opacity(0.25))
-                                .foregroundColor(Color(red: 1.0, green: 0.55, blue: 0.55))
+                                .foregroundColor(Color(white: 0.92))
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                         }
                         .buttonStyle(.plain)
@@ -12172,13 +13572,13 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 4) {
                             Image(systemName: "xmark.circle.fill")
-                            Text("DONE")
+                            Text("Done")
                         }
-                        .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(engine.currentTheme.accentPrimary)
-                        .foregroundColor(.black)
+                        .foregroundColor(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
@@ -12187,8 +13587,8 @@ struct ContentView: View {
                 // Theme Name & Starter Presets Bar
                 HStack(spacing: 10) {
                     HStack(spacing: 6) {
-                        Text("THEME NAME:")
-                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                        Text("Theme Name:")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
 
                         TextField("Theme Name", text: Binding(
@@ -12196,7 +13596,7 @@ struct ContentView: View {
                             set: { engine.updateCustomThemeName($0) }
                         ))
                         .textFieldStyle(.plain)
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(Color.black.opacity(0.6))
@@ -12208,17 +13608,17 @@ struct ContentView: View {
 
                     Spacer()
 
-                    Text("STARTER PRESETS:")
-                        .font(.system(size: 7.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Starter Presets:")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
 
                     HStack(spacing: 4) {
-                        Button("NEO TOKYO") { engine.loadPresetToActiveTheme(.neoTokyo) }
-                        Button("ACID OVERDRIVE") { engine.loadPresetToActiveTheme(.acidLime) }
-                        Button("CYBER INFERNO") { engine.loadPresetToActiveTheme(.inferno) }
-                        Button("VOID ICE") { engine.loadPresetToActiveTheme(.deepIce) }
+                        Button("Neo Tokyo") { engine.loadPresetToActiveTheme(.neoTokyo) }
+                        Button("Acid Overdrive") { engine.loadPresetToActiveTheme(.acidLime) }
+                        Button("Cyber Inferno") { engine.loadPresetToActiveTheme(.inferno) }
+                        Button("Void Ice") { engine.loadPresetToActiveTheme(.deepIce) }
                     }
-                    .font(.system(size: 7, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
                     .buttonStyle(.plain)
                     .foregroundColor(engine.currentTheme.accentPrimary)
                 }
@@ -12228,8 +13628,8 @@ struct ContentView: View {
 
                 // Live Mini Hardware Preview
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("LIVE HARDWARE CHASSIS PREVIEW:")
-                        .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
+                    Text("Live Hardware Chassis Preview:")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.headerText)
 
                     ZStack {
@@ -12243,7 +13643,6 @@ struct ContentView: View {
                                 )
                             )
                             .frame(height: 70)
-                            .shadow(color: engine.activeCustomTheme.accentPrimary.opacity(0.4), radius: 8)
 
                         // PCB
                         RoundedRectangle(cornerRadius: 8)
@@ -12257,12 +13656,11 @@ struct ContentView: View {
 
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("BITCHBOY V1")
-                                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                Text("BitchBoy V1")
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                     .foregroundColor(engine.activeCustomTheme.accentPrimary)
-                                    .shadow(color: engine.activeCustomTheme.accentPrimary.opacity(0.9), radius: 5)
-                                Text("CUSTOM SILKSCREEN GLOW")
-                                    .font(.system(size: 6.5, weight: .bold, design: .monospaced))
+                                Text("Custom Silkscreen Glow")
+                                    .font(.system(size: 10, weight: .medium).monospacedDigit())
                                     .foregroundColor(engine.activeCustomTheme.headerText)
                             }
                             .padding(.leading, 18)
@@ -12275,7 +13673,6 @@ struct ContentView: View {
                                     RoundedRectangle(cornerRadius: 3)
                                         .fill(i % 2 == 0 ? engine.activeCustomTheme.accentPrimary : Color(white: 0.18))
                                         .frame(width: 14, height: 14)
-                                        .shadow(color: i % 2 == 0 ? engine.activeCustomTheme.accentPrimary.opacity(0.8) : .clear, radius: 4)
                                 }
                             }
                             .padding(.trailing, 18)
@@ -12287,7 +13684,7 @@ struct ContentView: View {
                 VStack(spacing: 8) {
                     HStack(spacing: 10) {
                         themeColorPickerCard(
-                            title: "PCB INNER BACKPLANE",
+                            title: "PCB Inner Backplane",
                             subtitle: "Main circuit board surface",
                             hex: Binding(
                                 get: { engine.activeCustomTheme.pcbHex },
@@ -12295,7 +13692,7 @@ struct ContentView: View {
                             )
                         )
                         themeColorPickerCard(
-                            title: "BEZEL GRADIENT START",
+                            title: "Bezel Gradient Start",
                             subtitle: "Outer chassis metal rim",
                             hex: Binding(
                                 get: { engine.activeCustomTheme.bezelStartHex },
@@ -12303,7 +13700,7 @@ struct ContentView: View {
                             )
                         )
                         themeColorPickerCard(
-                            title: "BEZEL GRADIENT END",
+                            title: "Bezel Gradient End",
                             subtitle: "Outer chassis bottom shadow",
                             hex: Binding(
                                 get: { engine.activeCustomTheme.bezelEndHex },
@@ -12314,7 +13711,7 @@ struct ContentView: View {
 
                     HStack(spacing: 10) {
                         themeColorPickerCard(
-                            title: "NEON ACCENT & GLOW",
+                            title: "Neon Accent & Glow",
                             subtitle: "Primary buttons, active status, badges",
                             hex: Binding(
                                 get: { engine.activeCustomTheme.accentGlowHex },
@@ -12322,7 +13719,7 @@ struct ContentView: View {
                             )
                         )
                         themeColorPickerCard(
-                            title: "SECTION OUTLINES",
+                            title: "Section Outlines",
                             subtitle: "Module frames & silkscreen dividers",
                             hex: Binding(
                                 get: { engine.activeCustomTheme.outlineHex },
@@ -12330,7 +13727,7 @@ struct ContentView: View {
                             )
                         )
                         themeColorPickerCard(
-                            title: "SILKSCREEN HEADERS",
+                            title: "Silkscreen Headers",
                             subtitle: "Labels, legends & subheaders",
                             hex: Binding(
                                 get: { engine.activeCustomTheme.headerTextHex },
@@ -12344,13 +13741,13 @@ struct ContentView: View {
             .frame(width: 590)
             .background(
                 RoundedRectangle(cornerRadius: 16)
-                    .fill(Color(red: 0.03, green: 0.14, blue: 0.12).opacity(0.97))
+                    .fill(Color(white: 0.12).opacity(0.97))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16)
                     .stroke(engine.currentTheme.accentPrimary, lineWidth: 1.8)
             )
-            .shadow(color: engine.currentTheme.accentPrimary.opacity(0.55), radius: 26, x: 0, y: 8)
+            .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
             .shadow(color: Color.black.opacity(0.9), radius: 34, x: 0, y: 14)
         }
     }
@@ -12367,11 +13764,11 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                     .lineLimit(1)
                 Text(hex.wrappedValue)
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundColor(engine.currentTheme.accentPrimary)
             }
             Spacer()
@@ -12403,29 +13800,29 @@ struct ContentView: View {
                 // Header Bar
                 HStack(spacing: 10) {
                     Image(systemName: "sparkles")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(Color(red: 0.98, green: 0.72, blue: 0.22))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(Color.orange)
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text("BITCHMANAGER GITHUB AUTO-UPDATER")
-                                .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                            Text("BitchManager GitHub Auto-Updater")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundColor(.white)
 
                             if let rel = engine.latestRelease {
                                 Text("\(rel.tagName)")
-                                    .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
-                                    .background(Color(red: 0.98, green: 0.72, blue: 0.22))
+                                    .background(Color.orange)
                                     .foregroundColor(.black)
                                     .clipShape(Capsule())
                             }
                         }
 
                         Text("Installed Version: v\(engine.currentAppVersion) • Repository: kookly/BitchManager")
-                            .font(.system(size: 8, weight: .medium, design: .monospaced))
-                            .foregroundColor(Color(white: 0.68))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundColor(Color(white: 0.78))
                     }
 
                     Spacer()
@@ -12437,7 +13834,7 @@ struct ContentView: View {
                             }
                         }) {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 14))
+                                .font(.system(size: 15))
                                 .foregroundColor(Color.white.opacity(0.75))
                         }
                         .buttonStyle(.plain)
@@ -12449,20 +13846,20 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(release.name ?? release.tagName)
-                                .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundColor(engine.currentTheme.accentPrimary)
                             Spacer()
                             Text(release.formattedPublishDate)
-                                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
-                                .foregroundColor(Color(white: 0.6))
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                .foregroundColor(Color(white: 0.74))
                         }
 
                         if let asset = release.bestAsset {
                             HStack(spacing: 4) {
                                 Image(systemName: "shippingbox.fill")
-                                    .font(.system(size: 7.5))
+                                    .font(.system(size: 11))
                                 Text("Asset: \(asset.name) (\(asset.formattedSize))")
-                                    .font(.system(size: 7.5, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
                                     .foregroundColor(Color(white: 0.7))
                             }
                         }
@@ -12473,13 +13870,13 @@ struct ContentView: View {
 
                     // Release Notes Body
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("RELEASE NOTES & CHANGELOG:")
-                            .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
+                        Text("Release Notes & Changelog:")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
 
                         ScrollView([.vertical], showsIndicators: false) {
                             Text(release.body ?? "No release notes provided for this version.")
-                                .font(.system(size: 8, design: .monospaced))
+                                .font(.system(size: 11))
                                 .foregroundColor(Color(white: 0.88))
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -12496,11 +13893,11 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text(engine.updateStatusMessage)
-                                .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                 .foregroundColor(engine.currentTheme.accentPrimary)
                             Spacer()
                             Text("\(Int(engine.updateDownloadProgress * 100))%")
-                                .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundColor(.white)
                         }
 
@@ -12513,13 +13910,12 @@ struct ContentView: View {
                                 RoundedRectangle(cornerRadius: 3)
                                     .fill(
                                         LinearGradient(
-                                            colors: [Color(red: 0.98, green: 0.72, blue: 0.22), engine.currentTheme.accentPrimary],
+                                            colors: [Color.orange, engine.currentTheme.accentPrimary],
                                             startPoint: .leading,
                                             endPoint: .trailing
                                         )
                                     )
                                     .frame(width: max(0, pGeo.size.width * CGFloat(engine.updateDownloadProgress)), height: 6)
-                                    .shadow(color: engine.currentTheme.accentPrimary.opacity(0.8), radius: 4)
                             }
                         }
                         .frame(height: 6)
@@ -12532,8 +13928,8 @@ struct ContentView: View {
                 // Error Display (if any)
                 if let err = engine.updateError {
                     Text(err)
-                        .font(.system(size: 7.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(red: 1.0, green: 0.45, blue: 0.45))
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color.red)
                         .padding(6)
                         .background(Color.red.opacity(0.2))
                         .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -12547,21 +13943,14 @@ struct ContentView: View {
                         }) {
                             HStack(spacing: 5) {
                                 Image(systemName: "arrow.down.circle.fill")
-                                Text("⚡ UPDATE & RESTART NOW")
+                                Text("Update & Restart Now")
                             }
-                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .background(
-                                LinearGradient(
-                                    colors: [Color(red: 0.98, green: 0.72, blue: 0.22), Color(red: 0.95, green: 0.42, blue: 0.15)],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
+                            .background(Color.orange)
                             .foregroundColor(.black)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .shadow(color: Color.orange.opacity(0.6), radius: 6)
                         }
                         .buttonStyle(.plain)
 
@@ -12571,9 +13960,9 @@ struct ContentView: View {
                             }) {
                                 HStack(spacing: 4) {
                                     Image(systemName: "safari")
-                                    Text("VIEW ON GITHUB")
+                                    Text("View on GitHub")
                                 }
-                                .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
                                 .background(Color.white.opacity(0.12))
@@ -12590,8 +13979,8 @@ struct ContentView: View {
                                 engine.showUpdateModal = false
                             }
                         }) {
-                            Text("LATER")
-                                .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            Text("Later")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
                                 .background(Color.white.opacity(0.08))
@@ -12604,12 +13993,12 @@ struct ContentView: View {
                         Button(action: {
                             engine.cancelUpdateDownload()
                         }) {
-                            Text("CANCEL DOWNLOAD")
-                                .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            Text("Cancel Download")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(Color.red.opacity(0.25))
-                                .foregroundColor(Color(red: 1.0, green: 0.6, blue: 0.6))
+                                .foregroundColor(Color(white: 0.92))
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                         }
                         .buttonStyle(.plain)
@@ -12620,13 +14009,13 @@ struct ContentView: View {
             .frame(width: 520)
             .background(
                 RoundedRectangle(cornerRadius: 16)
-                    .fill(Color(red: 0.03, green: 0.14, blue: 0.12).opacity(0.97))
+                    .fill(Color(white: 0.12).opacity(0.97))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16)
                     .stroke(engine.currentTheme.accentPrimary, lineWidth: 1.8)
             )
-            .shadow(color: engine.currentTheme.accentPrimary.opacity(0.55), radius: 26, x: 0, y: 8)
+            .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
             .shadow(color: Color.black.opacity(0.9), radius: 34, x: 0, y: 14)
         }
     }
@@ -12643,11 +14032,11 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "point.3.filled.connected.trianglepath.dotted")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
 
-                        Text("MIDI ROUTER")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("MIDI Router")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -12655,7 +14044,6 @@ struct ContentView: View {
                         Circle()
                             .fill(engine.midiThruEnabled ? Color.green : Color.orange)
                             .frame(width: 5, height: 5)
-                            .shadow(color: engine.midiThruEnabled ? Color.green : Color.orange, radius: 2)
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -12674,13 +14062,13 @@ struct ContentView: View {
 
             // Left Wing Tabs: ROUTER, SCOPE, MACROS
             HStack(spacing: 3) {
-                wingTabButton(title: "ROUTER", active: engine.leftWingTab == "ROUTER" || engine.leftWingTab == "SHOWCONTROL", scale: scale) {
+                wingTabButton(title: "Router", active: engine.leftWingTab == "ROUTER" || engine.leftWingTab == "SHOWCONTROL", scale: scale) {
                     engine.leftWingTab = "ROUTER"
                 }
-                wingTabButton(title: "SCOPE", active: engine.leftWingTab == "TELEMETRY", scale: scale) {
+                wingTabButton(title: "Scope", active: engine.leftWingTab == "TELEMETRY", scale: scale) {
                     engine.leftWingTab = "TELEMETRY"
                 }
-                wingTabButton(title: "MACROS", active: engine.leftWingTab == "MACROS", scale: scale) {
+                wingTabButton(title: "Macros", active: engine.leftWingTab == "MACROS", scale: scale) {
                     engine.leftWingTab = "MACROS"
                 }
             }
@@ -12713,9 +14101,9 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Image(systemName: "dot.radiowaves.left.and.right")
-                        .foregroundColor(engine.virtualOutEnabled ? Color(red: 0.2, green: 0.96, blue: 0.65) : .gray)
-                    Text("VIRTUAL PORT (ALL DAWS)")
-                        .font(.system(size: 13.0, weight: .heavy, design: .monospaced))
+                        .foregroundColor(engine.virtualOutEnabled ? Color.accentColor : .gray)
+                    Text("Virtual Port (All DAWs)")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(.white)
                     Spacer()
                     Toggle("", isOn: $engine.virtualOutEnabled)
@@ -12724,29 +14112,29 @@ struct ContentView: View {
                         .frame(width: 34, height: 16)
                 }
                 Text("Port Name: 'BitchBoy Virtual Out'")
-                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundColor(engine.currentTheme.accentPrimary)
                 Text("Select 'BitchBoy Virtual Out' in Ableton, Logic, QLab, Resolume, or any synth!")
-                    .font(.system(size: 12.0, design: .monospaced))
-                    .foregroundColor(Color(white: 0.62))
+                    .font(.system(size: 13))
+                    .foregroundColor(Color(white: 0.74))
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(7)
-            .background(Color(red: 0.04, green: 0.16, blue: 0.14).opacity(0.85))
+            .background(Color(white: 0.13).opacity(0.85))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(engine.currentTheme.accentPrimary.opacity(0.45), lineWidth: 1))
 
             // 2. Direct MIDI Output Destinations List
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("SEND TO PROGRAMS / PORTS:")
-                        .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                    Text("Send to Programs / Ports:")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.headerText)
                     Spacer()
-                    Button("ALL APPS") {
+                    Button("All Apps") {
                         engine.selectAllExternalOutputs()
                     }
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(Color.white.opacity(0.12))
@@ -12757,7 +14145,7 @@ struct ContentView: View {
                     Button("↻") {
                         engine.scanForBitchBoy()
                     }
-                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(Color.white.opacity(0.12))
@@ -12770,8 +14158,8 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         if engine.availableOutputTargets.isEmpty {
                             Text("No external MIDI ports detected. Use 'BitchBoy Virtual Out' or enable IAC Driver.")
-                                .font(.system(size: 12.0, design: .monospaced))
-                                .foregroundColor(Color(white: 0.55))
+                                .font(.system(size: 13, design: .monospaced))
+                                .foregroundColor(Color(white: 0.70))
                                 .padding(4)
                         } else {
                             ForEach(engine.availableOutputTargets) { target in
@@ -12781,15 +14169,15 @@ struct ContentView: View {
                                 }) {
                                     HStack(spacing: 6) {
                                         Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                                            .font(.system(size: 14.0))
+                                            .font(.system(size: 15))
                                             .foregroundColor(isSelected ? engine.currentTheme.accentPrimary : Color(white: 0.5))
                                         VStack(alignment: .leading, spacing: 0) {
                                             Text(target.name)
-                                                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                                .font(.system(size: 13, weight: .medium).monospacedDigit())
                                                 .foregroundColor(.white)
                                                 .lineLimit(1)
                                             Text(target.isHardwareBitchBoy ? "Hardware Controller Port" : "External App / Synth / Bus")
-                                                .font(.system(size: 11.5, design: .monospaced))
+                                                .font(.system(size: 12, design: .monospaced))
                                                 .foregroundColor(target.isHardwareBitchBoy ? Color.orange : Color(white: 0.55))
                                         }
                                         Spacer()
@@ -12815,9 +14203,9 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 4) {
                             Image(systemName: "slider.horizontal.below.rectangle")
-                            Text("AUDIO MIDI SETUP")
+                            Text("Audio MIDI Setup")
                         }
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)
                         .background(Color.white.opacity(0.08))
@@ -12853,9 +14241,9 @@ struct ContentView: View {
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "photo.badge.checkmark")
-                                .font(.system(size: 12.0))
-                            Text("MIDI STUDIO ICON")
-                                .font(.system(size: 11.0, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 13))
+                            Text("MIDI Studio Icon")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .lineLimit(1)
                         }
                         .frame(maxWidth: .infinity)
@@ -12870,66 +14258,66 @@ struct ContentView: View {
 
             // 3. Channel Remapper, Transpose & Velocity Curve
             VStack(alignment: .leading, spacing: 5) {
-                Text("MIDI TRANSFORMER & FILTERS")
-                    .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                Text("MIDI Transformer & Filters")
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
 
                 // Output Channel Picker
                 HStack {
-                    Text("OUT CHANNEL:")
-                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    Text("Out Channel:")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.7))
                     Spacer()
                     Picker("", selection: $engine.remapChannel) {
-                        Text("ORIG (CH 1)").tag(0)
+                        Text("Orig (CH 1)").tag(0)
                         ForEach(1...16, id: \.self) { ch in
-                            Text("FORCE CH \(ch)").tag(ch)
+                            Text("Force CH \(ch)").tag(ch)
                         }
                     }
                     .pickerStyle(.menu)
-                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .frame(width: 118)
                 }
 
                 // Transpose Semitones
                 HStack(spacing: 4) {
-                    Text("TRANSPOSE:")
-                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    Text("Transpose:")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.7))
                     Spacer()
                     Button("-12") { engine.transposeSemitones = max(-24, engine.transposeSemitones - 12) }
-                        .buttonStyle(.plain).font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                        .buttonStyle(.plain).font(.system(size: 13, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 4).padding(.vertical, 2).background(Color.white.opacity(0.1)).clipShape(RoundedRectangle(cornerRadius: 3))
                     Button("-") { engine.transposeSemitones = max(-24, engine.transposeSemitones - 1) }
-                        .buttonStyle(.plain).font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .buttonStyle(.plain).font(.system(size: 13, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 5).padding(.vertical, 2).background(Color.white.opacity(0.1)).clipShape(RoundedRectangle(cornerRadius: 3))
                     Text(engine.transposeSemitones >= 0 ? "+\(engine.transposeSemitones)" : "\(engine.transposeSemitones)")
-                        .font(.system(size: 13.0, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.accentPrimary)
                         .frame(width: 28)
                     Button("+") { engine.transposeSemitones = min(24, engine.transposeSemitones + 1) }
-                        .buttonStyle(.plain).font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .buttonStyle(.plain).font(.system(size: 13, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 5).padding(.vertical, 2).background(Color.white.opacity(0.1)).clipShape(RoundedRectangle(cornerRadius: 3))
                     Button("+12") { engine.transposeSemitones = min(24, engine.transposeSemitones + 12) }
-                        .buttonStyle(.plain).font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                        .buttonStyle(.plain).font(.system(size: 13, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 4).padding(.vertical, 2).background(Color.white.opacity(0.1)).clipShape(RoundedRectangle(cornerRadius: 3))
                 }
 
                 // Velocity Curve
                 HStack(spacing: 3) {
-                    Text("CURVE:")
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                    Text("Curve:")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.7))
                     Spacer()
                     ForEach(MIDIVelocityCurve.allCases) { curve in
                         Button(curve.rawValue) {
                             engine.velocityCurve = curve
                         }
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 5)
                         .padding(.vertical, 3)
                         .background(engine.velocityCurve == curve ? engine.currentTheme.accentPrimary : Color.white.opacity(0.08))
-                        .foregroundColor(engine.velocityCurve == curve ? .black : .white)
+                        .foregroundColor(engine.velocityCurve == curve ? .white : .white)
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                         .buttonStyle(.plain)
                     }
@@ -12937,9 +14325,9 @@ struct ContentView: View {
 
                 // Filter Checkboxes
                 HStack(spacing: 6) {
-                    filterTogglePill(label: "KEYS", isOn: $engine.forwardNotes)
-                    filterTogglePill(label: "FADERS/CC", isOn: $engine.forwardCCs)
-                    filterTogglePill(label: "UI SIM", isOn: $engine.forwardUIInteractions)
+                    filterTogglePill(label: "Keys", isOn: $engine.forwardNotes)
+                    filterTogglePill(label: "Faders/cc", isOn: $engine.forwardCCs)
+                    filterTogglePill(label: "UI Sim", isOn: $engine.forwardUIInteractions)
                 }
             }
             .padding(7)
@@ -12953,13 +14341,13 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 3) {
                         Image(systemName: "music.note.list")
-                        Text("TEST CHORD")
+                        Text("Test Chord")
                     }
-                    .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-                    .background(Color(red: 0.14, green: 0.45, blue: 0.36))
-                    .foregroundColor(Color(red: 0.35, green: 0.98, blue: 0.78))
+                    .background(Color.accentColor)
+                    .foregroundColor(Color.accentColor)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
@@ -12969,13 +14357,13 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 3) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                        Text("PANIC OFF")
+                        Text("Panic Off")
                     }
-                    .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-                    .background(Color(red: 0.55, green: 0.16, blue: 0.16))
-                    .foregroundColor(Color(red: 1.0, green: 0.65, blue: 0.65))
+                    .background(Color.red)
+                    .foregroundColor(Color(white: 0.92))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
@@ -12984,17 +14372,17 @@ struct ContentView: View {
             // Live TX Packet Strip
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text("TX OUT STREAM")
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.5))
+                    Text("TX Out Stream")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.66))
                     Spacer()
-                    Text("PKTS: \(engine.txPacketCount)")
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                    Text("Pkts: \(engine.txPacketCount)")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(engine.currentTheme.accentPrimary)
                 }
                 Text(engine.lastRoutedMessage)
-                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(red: 0.3, green: 0.98, blue: 0.75))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color.accentColor)
                     .lineLimit(1)
             }
             .padding(6)
@@ -13005,8 +14393,8 @@ struct ContentView: View {
 
     private var leftWingTelemetryScopeContent: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("8 VERTICAL FADERS (CC 0–7)")
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+            Text("8 Vertical Faders (CC 0–7)")
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(engine.currentTheme.headerText)
 
             HStack(alignment: .bottom, spacing: 6) {
@@ -13014,7 +14402,7 @@ struct ContentView: View {
                     let val = engine.controls[49 + i].liveValue
                     VStack(spacing: 2) {
                         Text("\(val)")
-                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
                             .foregroundColor(engine.currentTheme.accentPrimary)
                         ZStack(alignment: .bottom) {
                             RoundedRectangle(cornerRadius: 3)
@@ -13025,8 +14413,8 @@ struct ContentView: View {
                                 .frame(width: 20, height: max(3, CGFloat(val) / 127.0 * 42.0))
                         }
                         Text("VF\(i+1)")
-                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color(white: 0.65))
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundColor(Color(white: 0.76))
                     }
                 }
             }
@@ -13035,8 +14423,8 @@ struct ContentView: View {
             .background(Color.black.opacity(0.4))
             .clipShape(RoundedRectangle(cornerRadius: 8))
 
-            Text("4 HORIZ FADERS & 8 KNOBS (CC 8–11, 20–27)")
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+            Text("4 Horiz Faders & 8 Knobs (CC 8–11, 20–27)")
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(engine.currentTheme.headerText)
 
             VStack(spacing: 3) {
@@ -13044,21 +14432,21 @@ struct ContentView: View {
                     let item = engine.controls[idx]
                     HStack(spacing: 5) {
                         Text(item.label)
-                            .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
                             .foregroundColor(.white)
                             .frame(width: 26, alignment: .leading)
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 RoundedRectangle(cornerRadius: 2).fill(Color.white.opacity(0.1))
                                 RoundedRectangle(cornerRadius: 2)
-                                    .fill(Color(red: 0.96, green: 0.72, blue: 0.28))
+                                    .fill(Color.orange)
                                     .frame(width: max(3, geo.size.width * CGFloat(item.liveValue) / 127.0))
                             }
                         }
                         .frame(height: 6)
                         Text(String(format: "%03d", item.liveValue))
-                            .font(.system(size: 12.0, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color(red: 0.96, green: 0.72, blue: 0.28))
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
+                            .foregroundColor(Color.orange)
                             .frame(width: 24, alignment: .trailing)
                     }
                 }
@@ -13067,21 +14455,21 @@ struct ContentView: View {
             .background(Color.black.opacity(0.4))
             .clipShape(RoundedRectangle(cornerRadius: 8))
 
-            Text("LIVE MIDI HEX PACKET MONITOR")
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+            Text("Live MIDI HEX Packet Monitor")
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(engine.currentTheme.headerText)
 
             ScrollView([.vertical], showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 2) {
                     if engine.routerPacketHistory.isEmpty {
                         Text("Waiting for MIDI packets...")
-                            .font(.system(size: 12.0, design: .monospaced))
-                            .foregroundColor(Color(white: 0.5))
+                            .font(.system(size: 13))
+                            .foregroundColor(Color(white: 0.66))
                     } else {
                         ForEach(engine.routerPacketHistory, id: \.self) { pkt in
                             Text(pkt)
-                                .font(.system(size: 12.0, design: .monospaced))
-                                .foregroundColor(Color(red: 0.28, green: 0.96, blue: 0.74))
+                                .font(.system(size: 13, design: .monospaced))
+                                .foregroundColor(Color.accentColor)
                         }
                     }
                 }
@@ -13099,23 +14487,23 @@ struct ContentView: View {
             // Tap Tempo BPM Clock
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("MASTER CLOCK // TAP TEMPO")
-                        .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                    Text("Master Clock · Tap Tempo")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.headerText)
                     Text("\(Int(engine.tapTempoBPM)) BPM (FX: \(String(format: "%.1fx", engine.fxSpeed)))")
-                        .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.accentPrimary)
                 }
                 Spacer()
                 Button(action: {
                     engine.registerTapTempo()
                 }) {
-                    Text("🥁 TAP BPM")
-                        .font(.system(size: 13.5, weight: .heavy, design: .monospaced))
+                    Text("Tap BPM")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                         .background(engine.currentTheme.accentPrimary)
-                        .foregroundColor(.black)
+                        .foregroundColor(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
@@ -13124,50 +14512,54 @@ struct ContentView: View {
             .background(Color.black.opacity(0.45))
             .clipShape(RoundedRectangle(cornerRadius: 8))
 
-            Text("8 INSTANT HARDWARE SCENE MACROS")
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+            Text("8 Instant Hardware Scene Macros")
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(engine.currentTheme.headerText)
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                macroTriggerPad(title: "ZERO ALL FADERS", icon: "arrow.down.to.line") {
+                macroTriggerPad(title: "Zero All Faders", icon: "arrow.down.to.line") {
                     for i in 49..<61 { engine.setControlLiveValue(index: i, value: 0) }
                 }
-                macroTriggerPad(title: "MAX ALL FADERS", icon: "arrow.up.to.line") {
+                macroTriggerPad(title: "Max All Faders", icon: "arrow.up.to.line") {
                     for i in 49..<61 { engine.setControlLiveValue(index: i, value: 127) }
                 }
-                macroTriggerPad(title: "CENTER 8 KNOBS", icon: "dial.medium.fill") {
+                macroTriggerPad(title: "Center 8 Knobs", icon: "dial.medium.fill") {
                     for i in 61..<69 { engine.setControlLiveValue(index: i, value: 64) }
                 }
-                macroTriggerPad(title: "PARTY SPARK LEDS", icon: "sparkles") {
+                macroTriggerPad(title: "Party Spark LEDs", icon: "sparkles") {
                     let pal: [UInt8] = [72, 61, 96, 74, 87, 33, 78, 41, 67, 57, 3]
+                    var batch = engine.controls
                     for i in 0..<49 {
                         let v = pal.randomElement() ?? 78
-                        engine.controls[i].idleVelocity = v
-                        engine.controls[i].currentLED = v
-                        engine.sendNoteOn(note: engine.controls[i].number, velocity: v)
+                        batch[i].idleVelocity = v
+                        batch[i].currentLED = v
+                    }
+                    engine.controls = batch
+                    for i in 0..<49 {
+                        engine.sendNoteOn(note: batch[i].number, velocity: batch[i].currentLED)
                     }
                     engine.saveCurrentSlot()
                 }
-                macroTriggerPad(title: "ALL 49 LEDS WHITE", icon: "sun.max.fill") {
+                macroTriggerPad(title: "All 49 LEDs White", icon: "sun.max.fill") {
                     engine.setZoneLEDs(range: 0..<49, velocity: 3)
                 }
-                macroTriggerPad(title: "BLACKOUT ALL 49", icon: "moon.fill") {
+                macroTriggerPad(title: "Blackout All 49", icon: "moon.fill") {
                     engine.blackoutPanic()
                 }
-                macroTriggerPad(title: "SEND C-MAJ9 CHORD", icon: "pianokeys") {
+                macroTriggerPad(title: "Send C-Maj9 Chord", icon: "pianokeys") {
                     engine.sendTestNoteToOutputs()
                 }
-                macroTriggerPad(title: "ALL NOTES OFF", icon: "xmark.octagon.fill") {
+                macroTriggerPad(title: "All Notes Off", icon: "xmark.octagon.fill") {
                     engine.sendPanicAllNotesOffToOutputs()
                 }
             }
 
-            Text("⌨️ QUICK QWERTY KEYBOARD PROFILES")
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
-                .foregroundColor(Color(red: 0.98, green: 0.78, blue: 0.25))
+            Text("Quick QWERTY Keyboard Profiles")
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                .foregroundColor(Color.yellow)
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                macroTriggerPad(title: "DAW TRANSPORT", icon: "play.circle.fill") {
+                macroTriggerPad(title: "DAW Transport", icon: "play.circle.fill") {
                     engine.controls[0].actionType = .qwerty
                     engine.controls[0].qwertySteps = [QwertyStep(key: "space")]
                     engine.controls[1].actionType = .qwerty
@@ -13177,7 +14569,7 @@ struct ContentView: View {
                     engine.saveCurrentSlot()
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }
-                macroTriggerPad(title: "OBS STREAM DECK", icon: "video.fill") {
+                macroTriggerPad(title: "OBS Stream Deck", icon: "video.fill") {
                     let fkeys = ["f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21"]
                     for (i, fk) in fkeys.enumerated() {
                         let idx = 40 + i
@@ -13189,7 +14581,7 @@ struct ContentView: View {
                     engine.saveCurrentSlot()
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }
-                macroTriggerPad(title: "VIDEO EDIT J/K/L", icon: "film.fill") {
+                macroTriggerPad(title: "Video Edit J/k/l", icon: "film.fill") {
                     let keys = ["j", "k", "l", "c", "v", "b", "z"]
                     for (i, k) in keys.enumerated() {
                         if i < engine.controls.count {
@@ -13200,7 +14592,7 @@ struct ContentView: View {
                     engine.saveCurrentSlot()
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }
-                macroTriggerPad(title: "CLEAR ALL TO MIDI", icon: "arrow.counterclockwise") {
+                macroTriggerPad(title: "Clear All to MIDI", icon: "arrow.counterclockwise") {
                     for i in 0..<49 {
                         engine.controls[i].actionType = .passthrough
                         engine.controls[i].qwertySteps.removeAll()
@@ -13225,11 +14617,11 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "dot.radiowaves.left.and.right")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
 
-                        Text("SHOW CONTROL")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("Show Control")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -13237,7 +14629,6 @@ struct ContentView: View {
                         Circle()
                             .fill(Color.green)
                             .frame(width: 5, height: 5)
-                            .shadow(color: Color.green, radius: 2)
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -13256,10 +14647,10 @@ struct ContentView: View {
 
             // Sub-Tab Switcher: OSC STUDIO & HARDWARE FEEDBACK
             HStack(spacing: 3) {
-                wingTabButton(title: "OSC STUDIO", active: engine.showControlSubTab != "FEEDBACK", scale: scale) {
+                wingTabButton(title: "OSC Studio", active: engine.showControlSubTab != "FEEDBACK", scale: scale) {
                     engine.showControlSubTab = "OSC"
                 }
-                wingTabButton(title: "FEEDBACK", active: engine.showControlSubTab == "FEEDBACK", scale: scale) {
+                wingTabButton(title: "Feedback", active: engine.showControlSubTab == "FEEDBACK", scale: scale) {
                     engine.showControlSubTab = "FEEDBACK"
                 }
             }
@@ -13291,45 +14682,45 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundColor(.green)
-                        .font(.system(size: 14.0))
+                        .font(.system(size: 15))
                     Text("Patch 1 - BitchBoy (BLOCK SYSTEM)")
-                        .font(.system(size: 13.0, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(.white)
                     Spacer()
                     Text("DEV: \(engine.mscDeviceID == 127 ? "ALL" : "\(engine.mscDeviceID)")")
-                        .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.accentPrimary)
                 }
 
                 Text("CoreMIDI destination online • Auto-discovered by QLab, EOS, and GrandMA")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundColor(Color(white: 0.6))
+                    .font(.system(size: 12))
+                    .foregroundColor(Color(white: 0.74))
 
                 Toggle(isOn: $engine.mscAutoTriggerOnInbound) {
                     Text("Auto-Trigger Presets on Inbound MSC (GO / STOP / LOAD)")
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.85))
                 }
                 .toggleStyle(.checkbox)
                 .padding(.top, 2)
             }
             .padding(6)
-            .background(Color(red: 0.04, green: 0.14, blue: 0.16).opacity(0.85))
+            .background(Color(white: 0.12).opacity(0.85))
             .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.cyan.opacity(0.4), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor.opacity(0.4), lineWidth: 1))
 
             // MSC Transmitter Parameters
             VStack(alignment: .leading, spacing: 4) {
-                Text("TRANSMIT MSC BROADCAST:")
-                    .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                Text("Transmit MSC Broadcast:")
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
 
                 HStack(spacing: 6) {
                     // Device ID
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("DEVICE ID:")
-                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color(white: 0.6))
+                        Text("Device ID:")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundColor(Color(white: 0.74))
                         Picker("", selection: $engine.mscDeviceID) {
                             Text("1 (Default)").tag(UInt8(1))
                             ForEach(0..<16) { id in
@@ -13346,9 +14737,9 @@ struct ContentView: View {
 
                     // Format
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("FORMAT:")
-                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color(white: 0.6))
+                        Text("Format:")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundColor(Color(white: 0.74))
                         Picker("", selection: $engine.mscCommandFormat) {
                             ForEach(MSCCommandFormat.allCases) { fmt in
                                 Text(fmt.label).tag(fmt)
@@ -13363,11 +14754,11 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     // Cue Number
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("CUE #:")
-                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color(white: 0.6))
+                        Text("Cue #:")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundColor(Color(white: 0.74))
                         TextField("e.g. 1.0", text: $engine.mscCueNumber)
-                            .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
                             .textFieldStyle(.plain)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 3)
@@ -13377,11 +14768,11 @@ struct ContentView: View {
 
                     // Cue List
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("CUE LIST (OPTIONAL):")
-                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color(white: 0.6))
+                        Text("Cue List (Optional):")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundColor(Color(white: 0.74))
                         TextField("e.g. Main", text: $engine.mscCueList)
-                            .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
                             .textFieldStyle(.plain)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 3)
@@ -13395,19 +14786,19 @@ struct ContentView: View {
                     mscTransportButton(title: "▶️ GO", color: .green) {
                         engine.sendMSCBroadcast(command: .go, cue: engine.mscCueNumber, cueList: engine.mscCueList, deviceID: engine.mscDeviceID, format: engine.mscCommandFormat)
                     }
-                    mscTransportButton(title: "⏹️ STOP", color: .red) {
+                    mscTransportButton(title: "Stop", color: .red) {
                         engine.sendMSCBroadcast(command: .stop, cue: engine.mscCueNumber, cueList: engine.mscCueList, deviceID: engine.mscDeviceID, format: engine.mscCommandFormat)
                     }
-                    mscTransportButton(title: "⏯️ RESUME", color: .cyan) {
+                    mscTransportButton(title: "Resume", color: .cyan) {
                         engine.sendMSCBroadcast(command: .resume, cue: engine.mscCueNumber, cueList: engine.mscCueList, deviceID: engine.mscDeviceID, format: engine.mscCommandFormat)
                     }
-                    mscTransportButton(title: "🔄 RESET", color: .yellow) {
+                    mscTransportButton(title: "Reset", color: .yellow) {
                         engine.sendMSCBroadcast(command: .reset, cue: engine.mscCueNumber, cueList: engine.mscCueList, deviceID: engine.mscDeviceID, format: engine.mscCommandFormat)
                     }
-                    mscTransportButton(title: "🚨 PANIC", color: .orange) {
+                    mscTransportButton(title: "Panic", color: .orange) {
                         engine.sendMSCBroadcast(command: .allOff, cue: "", cueList: "", deviceID: engine.mscDeviceID, format: engine.mscCommandFormat)
                     }
-                    mscTransportButton(title: "🔥 FIRE", color: .purple) {
+                    mscTransportButton(title: "Fire", color: .purple) {
                         engine.sendMSCBroadcast(command: .fire, cue: engine.mscCueNumber, cueList: engine.mscCueList, deviceID: engine.mscDeviceID, format: engine.mscCommandFormat)
                     }
                 }
@@ -13420,15 +14811,15 @@ struct ContentView: View {
             // Live Inbound/Outbound MSC Log Inspector
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text("MSC PACKET MONITOR (TX / RX):")
-                        .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                    Text("MSC Packet Monitor (TX / RX):")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(Color(white: 0.7))
                     Spacer()
-                    Button("CLEAR") {
+                    Button("Clear") {
                         engine.clearMSCLogHistory()
                     }
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.6))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.74))
                     .buttonStyle(.plain)
                 }
 
@@ -13436,17 +14827,17 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         if engine.mscLogHistory.isEmpty {
                             Text("Ready. Listening on 'BitchBoy (BLOCK SYSTEM)' and transmitting on GO / STOP.")
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundColor(Color(white: 0.5))
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundColor(Color(white: 0.66))
                                 .padding(4)
                         } else {
                             ForEach(engine.mscLogHistory) { msg in
                                 HStack(spacing: 4) {
                                     Text(msg.timeString)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundColor(Color(white: 0.5))
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundColor(Color(white: 0.66))
                                     Text(msg.summary)
-                                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                                         .foregroundColor(msg.isOutbound ? Color.cyan : Color.green)
                                 }
                                 .padding(.horizontal, 3)
@@ -13469,7 +14860,7 @@ struct ContentView: View {
     private func mscTransportButton(title: String, color: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 5)
@@ -13490,13 +14881,13 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 5) {
                         Image(systemName: "slider.horizontal.2.square.on.square")
-                        Text("KEY & FADER MAPPINGS (65)")
+                        Text("Key & Fader Mappings (65)")
                     }
-                    .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(engine.oscStudioMode == "MAPPINGS" ? engine.currentTheme.accentPrimary : Color.white.opacity(0.06))
-                    .foregroundColor(engine.oscStudioMode == "MAPPINGS" ? .black : .white)
+                    .foregroundColor(engine.oscStudioMode == "MAPPINGS" ? .white : .white)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .overlay(
                         RoundedRectangle(cornerRadius: 6)
@@ -13512,13 +14903,13 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 5) {
                         Image(systemName: "paperplane.fill")
-                        Text("MANUAL PACKET TESTER")
+                        Text("Manual Packet Tester")
                     }
-                    .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(engine.oscStudioMode == "TRANSMITTER" ? engine.currentTheme.accentPrimary : Color.white.opacity(0.06))
-                    .foregroundColor(engine.oscStudioMode == "TRANSMITTER" ? .black : .white)
+                    .foregroundColor(engine.oscStudioMode == "TRANSMITTER" ? .white : .white)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .overlay(
                         RoundedRectangle(cornerRadius: 6)
@@ -13542,17 +14933,17 @@ struct ContentView: View {
 
     private var showControlOSCContent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("CUSTOM OSC (OPEN SOUND CONTROL) TRANSMITTER:")
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+            Text("Custom OSC (Open Sound Control) Transmitter:")
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(engine.currentTheme.headerText)
 
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("HOST IP:")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Host IP:")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("127.0.0.1", text: $engine.customOSCHost)
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 3)
@@ -13561,11 +14952,11 @@ struct ContentView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("PORT:")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Port:")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("53000", value: $engine.customOSCPort, formatter: NumberFormatter())
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 3)
@@ -13575,11 +14966,11 @@ struct ContentView: View {
             }
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("OSC ADDRESS:")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.6))
+                Text("OSC Address:")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.74))
                 TextField("/cue/selected/start", text: $engine.customOSCAddress)
-                    .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 3)
@@ -13589,16 +14980,16 @@ struct ContentView: View {
 
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("ARG TYPE:")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Arg Type:")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     Picker("", selection: $engine.customOSCArgType) {
-                        Text("NONE (Bang)").tag("NONE")
-                        Text("FLOAT (,f)").tag("FLOAT")
-                        Text("INT (,i)").tag("INT")
-                        Text("STRING (,s)").tag("STRING")
-                        Text("TRUE (,T)").tag("BOOLEAN_TRUE")
-                        Text("FALSE (,F)").tag("BOOLEAN_FALSE")
+                        Text("None (Bang)").tag("NONE")
+                        Text("Float (,f)").tag("FLOAT")
+                        Text("Int (,i)").tag("INT")
+                        Text("String (,s)").tag("STRING")
+                        Text("True (,T)").tag("BOOLEAN_TRUE")
+                        Text("False (,F)").tag("BOOLEAN_FALSE")
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
@@ -13607,11 +14998,11 @@ struct ContentView: View {
 
                 if engine.customOSCArgType != "NONE" && !engine.customOSCArgType.starts(with: "BOOLEAN") {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("ARG VALUE:")
-                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color(white: 0.6))
+                        Text("Arg Value:")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundColor(Color(white: 0.74))
                         TextField("Value", text: $engine.customOSCArgValue)
-                            .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
                             .textFieldStyle(.plain)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 3)
@@ -13633,10 +15024,10 @@ struct ContentView: View {
             }) {
                 HStack {
                     Image(systemName: "paperplane.fill")
-                    Text("TRANSMIT OSC UDP")
+                    Text("Transmit OSC UDP")
                 }
-                .font(.system(size: 13.0, weight: .heavy, design: .monospaced))
-                .foregroundColor(.black)
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
                 .background(engine.currentTheme.accentPrimary)
@@ -13647,18 +15038,18 @@ struct ContentView: View {
 
             // Quick Presets
             VStack(alignment: .leading, spacing: 3) {
-                Text("QUICK APPLICATION PRESETS:")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.65))
+                Text("Quick Application Presets:")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.76))
 
                 HStack(spacing: 3) {
-                    Button("QLAB GO") {
+                    Button("QLab GO") {
                         engine.customOSCAddress = "/cue/selected/start"
                         engine.customOSCPort = 53000
                         engine.customOSCArgType = "NONE"
                         engine.sendCustomOSC(host: engine.customOSCHost, port: 53000, address: "/cue/selected/start", argType: "NONE", argValue: "")
                     }
-                    Button("QLAB PANIC") {
+                    Button("QLab Panic") {
                         engine.customOSCAddress = "/panic"
                         engine.customOSCPort = 53000
                         engine.customOSCArgType = "NONE"
@@ -13671,7 +15062,7 @@ struct ContentView: View {
                         engine.sendCustomOSC(host: engine.customOSCHost, port: 8000, address: "/eos/key/go_0", argType: "NONE", argValue: "")
                     }
                 }
-                .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                .font(.system(size: 13, weight: .medium).monospacedDigit())
                 .buttonStyle(.plain)
                 .foregroundColor(engine.currentTheme.accentPrimary)
             }
@@ -13682,12 +15073,12 @@ struct ContentView: View {
             // Hardware Key & Fader Live OSC Broadcast
             Toggle(isOn: $engine.midiToOSCMappingActive) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("LIVE BITCHBOY OSC ENGINE (ACTIVE)")
-                        .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                    Text("Live BitchBoy OSC Engine (Active)")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.midiToOSCMappingActive ? Color.green : Color.white)
                     Text("Keys, Faders, & Encoders broadcast mapped OSC addresses via UDP")
-                        .font(.system(size: 11.0, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(Color(white: 0.74))
                 }
             }
             .toggleStyle(.checkbox)
@@ -13708,15 +15099,15 @@ struct ContentView: View {
             // Master Header & Status
             HStack(spacing: 6) {
                 Image(systemName: "slider.horizontal.2.square.on.square")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(engine.currentTheme.accentPrimary)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("MIDI ➔ OSC MAPPING MATRIX")
-                        .font(.system(size: 13.0, weight: .heavy, design: .monospaced))
+                    Text("MIDI OSC Mapping Matrix")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.headerText)
                     Text("Map any button or fader to send custom OSC messages")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(Color(white: 0.74))
                 }
                 Spacer()
                 Toggle("", isOn: $engine.midiToOSCMappingActive)
@@ -13731,15 +15122,15 @@ struct ContentView: View {
 
             // Quick Presets Bar
             VStack(alignment: .leading, spacing: 3) {
-                Text("QUICK 1-CLICK TEMPLATES:")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.55))
+                Text("Quick 1-Click Templates:")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.70))
 
                 VStack(spacing: 3) {
                     HStack(spacing: 3) {
                         Button(action: { engine.applyOSCAutoMapTemplate() }) {
-                            Text("⚡ AUTO-MAP")
-                                .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                            Text("Auto-Map")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 3)
@@ -13752,8 +15143,8 @@ struct ContentView: View {
                         .help("Auto-map all 65 controls to /bitchboy/...")
 
                         Button(action: { engine.applyOSCQLabTemplate() }) {
-                            Text("🎭 QLAB")
-                                .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                            Text("QLab")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 3)
@@ -13766,8 +15157,8 @@ struct ContentView: View {
                         .help("Map cues 1..32, transport and volume faders for QLab")
 
                         Button(action: { engine.applyOSCResolumeTemplate() }) {
-                            Text("🎬 RESOLUME")
-                                .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                            Text("Resolume")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 3)
@@ -13782,8 +15173,8 @@ struct ContentView: View {
 
                     HStack(spacing: 3) {
                         Button(action: { engine.applyOSCEosTemplate() }) {
-                            Text("💡 ETC EOS")
-                                .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                            Text("ETC EOS")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 3)
@@ -13796,8 +15187,8 @@ struct ContentView: View {
                         .help("Map submasters and keys for ETC EOS / nomad")
 
                         Button(action: { engine.clearAllOSCMappings() }) {
-                            Text("🧹 CLEAR ALL")
-                                .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                            Text("Clear All")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 3)
@@ -13815,11 +15206,11 @@ struct ContentView: View {
             // Target Host & Port default strip
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("GLOBAL TARGET IP:")
-                        .font(.system(size: 11.0, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Global Target IP:")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("127.0.0.1", text: $engine.customOSCHost)
-                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 2.5)
@@ -13828,11 +15219,11 @@ struct ContentView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("PORT:")
-                        .font(.system(size: 11.0, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Port:")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("53000", value: $engine.customOSCPort, formatter: NumberFormatter())
-                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 2.5)
@@ -13841,11 +15232,11 @@ struct ContentView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("SEARCH / FILTER:")
-                        .font(.system(size: 11.0, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Search / Filter:")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("Search key/fader...", text: $engine.midiToOSCSearchText)
-                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 2.5)
@@ -13857,15 +15248,15 @@ struct ContentView: View {
             // Section Filter Tabs (2 clean rows - never wraps or clips!)
             VStack(spacing: 2) {
                 HStack(spacing: 2) {
-                    oscFilterTabButton(title: "ALL", filterKey: "ALL")
-                    oscFilterTabButton(title: "GRID", filterKey: "GRID")
-                    oscFilterTabButton(title: "STRIP", filterKey: "STRIP")
-                    oscFilterTabButton(title: "PAD", filterKey: "PAD")
+                    oscFilterTabButton(title: "All", filterKey: "ALL")
+                    oscFilterTabButton(title: "Grid", filterKey: "GRID")
+                    oscFilterTabButton(title: "Strip", filterKey: "STRIP")
+                    oscFilterTabButton(title: "Pad", filterKey: "PAD")
                 }
                 HStack(spacing: 2) {
-                    oscFilterTabButton(title: "V-FADERS", filterKey: "VFADERS")
-                    oscFilterTabButton(title: "H-FADERS", filterKey: "HFADERS")
-                    oscFilterTabButton(title: "KNOBS", filterKey: "MASTER_KNOBS")
+                    oscFilterTabButton(title: "V-Faders", filterKey: "VFADERS")
+                    oscFilterTabButton(title: "H-Faders", filterKey: "HFADERS")
+                    oscFilterTabButton(title: "Knobs", filterKey: "MASTER_KNOBS")
                 }
             }
 
@@ -13874,11 +15265,11 @@ struct ContentView: View {
             if indices.isEmpty {
                 VStack(spacing: 4) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14))
-                        .foregroundColor(Color(white: 0.4))
+                        .font(.system(size: 15))
+                        .foregroundColor(Color(white: 0.62))
                     Text("No matching controls")
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .foregroundColor(Color(white: 0.5))
+                        .font(.system(size: 13))
+                        .foregroundColor(Color(white: 0.66))
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
@@ -13902,13 +15293,13 @@ struct ContentView: View {
             SoundEffect.knobTick.play(with: engine.soundPack)
         }) {
             Text(title)
-                .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .lineLimit(1)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 3)
                 .background(isActive ? engine.currentTheme.accentPrimary : Color.white.opacity(0.08))
-                .foregroundColor(isActive ? .black : Color(white: 0.85))
+                .foregroundColor(isActive ? .white : Color(white: 0.85))
                 .clipShape(RoundedRectangle(cornerRadius: 4))
         }
         .buttonStyle(.plain)
@@ -13928,14 +15319,14 @@ struct ContentView: View {
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }) {
                     Image(systemName: engine.controls[index].oscEnabled ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(engine.controls[index].oscEnabled ? engine.currentTheme.accentPrimary : Color(white: 0.5))
                 }
                 .buttonStyle(.plain)
 
                 // Kind Badge
-                Text(isKey ? "KEY #\(item.number)" : (isFader ? "FADER CC\(item.number)" : "KNOB CC\(item.number)"))
-                    .font(.system(size: 13.5, weight: .heavy, design: .monospaced))
+                Text(isKey ? "Key #\(item.number)" : (isFader ? "Fader CC\(item.number)" : "Knob CC\(item.number)"))
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(engine.controls[index].oscEnabled ? engine.currentTheme.accentPrimary.opacity(0.20) : Color.white.opacity(0.08))
@@ -13944,14 +15335,14 @@ struct ContentView: View {
 
                 // Control Name / Label
                 Text(item.label)
-                    .font(.system(size: 14.0, weight: .bold, design: .monospaced))
+                    .font(.system(size: 15, weight: .medium).monospacedDigit())
                     .foregroundColor(.white)
 
                 // Live status pill
                 if isKey {
                     if item.isPressed {
-                        Text("PRESSED")
-                            .font(.system(size: 13.0, weight: .heavy, design: .monospaced))
+                        Text("Pressed")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1.5)
                             .background(Color.green)
@@ -13960,7 +15351,7 @@ struct ContentView: View {
                     }
                 } else {
                     Text("\(item.liveValue)")
-                        .font(.system(size: 13.5, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.accentPrimary)
                 }
 
@@ -13973,9 +15364,9 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 3) {
                         Image(systemName: "paperplane.fill")
-                            .font(.system(size: 13.0))
-                        Text("TEST")
-                            .font(.system(size: 13.5, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 13))
+                        Text("Test")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
@@ -13990,11 +15381,11 @@ struct ContentView: View {
             // Custom Name / Alias + OSC Address
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("CUSTOM ALIAS:")
-                        .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                    Text("Custom Alias:")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.82))
                     TextField(item.label, text: $engine.controls[index].customName)
-                        .font(.system(size: 14.0, weight: .medium, design: .monospaced))
+                        .font(.system(size: 15, weight: .medium, design: .monospaced))
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 3)
@@ -14004,11 +15395,11 @@ struct ContentView: View {
                 .frame(width: 95)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("OSC ADDRESS PATH:")
-                        .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                    Text("OSC Address Path:")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.82))
                     TextField(isKey ? "/bitchboy/key/\(index + 1)" : "/bitchboy/fader/\(max(1, index - 48))", text: $engine.controls[index].oscAddress)
-                        .font(.system(size: 14.0, weight: .bold, design: .monospaced))
+                        .font(.system(size: 15, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 3)
@@ -14021,20 +15412,20 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 // Arg Type Picker
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("ARG TYPE:")
-                        .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                    Text("Arg Type:")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.82))
                     Picker("", selection: $engine.controls[index].oscArgType) {
-                        Text("FLOAT").tag("FLOAT")
-                        Text("INT").tag("INT")
-                        Text("BANG / NONE").tag("NONE")
-                        Text("STRING").tag("STRING")
+                        Text("Float").tag("FLOAT")
+                        Text("Int").tag("INT")
+                        Text("Bang / None").tag("NONE")
+                        Text("String").tag("STRING")
                         if isKey {
-                            Text("BOOL").tag("BOOLEAN")
+                            Text("Bool").tag("BOOLEAN")
                         }
                     }
                     .pickerStyle(.menu)
-                    .font(.system(size: 13.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
                     .frame(height: 20)
                 }
                 .frame(width: 95)
@@ -14042,22 +15433,22 @@ struct ContentView: View {
                 if isKey {
                     // Send on Release Checkbox & Release Value
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("ON RELEASE:")
-                            .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                        Text("On Release:")
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
                             .foregroundColor(Color(white: 0.82))
                         HStack(spacing: 4) {
                             Button(action: {
                                 engine.controls[index].oscSendRelease.toggle()
                             }) {
                                 Image(systemName: engine.controls[index].oscSendRelease ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 10))
+                                    .font(.system(size: 12))
                                     .foregroundColor(engine.controls[index].oscSendRelease ? .green : Color(white: 0.5))
                             }
                             .buttonStyle(.plain)
 
                             if engine.controls[index].oscSendRelease {
                                 TextField("0.0", text: $engine.controls[index].oscReleaseVal)
-                                    .font(.system(size: 13.5, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 13, weight: .medium, design: .monospaced))
                                     .textFieldStyle(.plain)
                                     .frame(width: 40)
                                     .padding(.horizontal, 4)
@@ -14070,11 +15461,11 @@ struct ContentView: View {
                 } else {
                     // Fader / Knob Min and Max Range
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("MIN VAL:")
-                            .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                        Text("Min Val:")
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
                             .foregroundColor(Color(white: 0.82))
                         TextField("0.0", value: $engine.controls[index].oscMinVal, formatter: NumberFormatter())
-                            .font(.system(size: 13.5, weight: .medium, design: .monospaced))
+                            .font(.system(size: 13, weight: .medium, design: .monospaced))
                             .textFieldStyle(.plain)
                             .frame(width: 48)
                             .padding(.horizontal, 4)
@@ -14084,11 +15475,11 @@ struct ContentView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("MAX VAL:")
-                            .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                        Text("Max Val:")
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
                             .foregroundColor(Color(white: 0.82))
                         TextField("1.0", value: $engine.controls[index].oscMaxVal, formatter: NumberFormatter())
-                            .font(.system(size: 13.5, weight: .medium, design: .monospaced))
+                            .font(.system(size: 13, weight: .medium, design: .monospaced))
                             .textFieldStyle(.plain)
                             .frame(width: 48)
                             .padding(.horizontal, 4)
@@ -14112,17 +15503,17 @@ struct ContentView: View {
 
     private var showControlArtNetContent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("ART-NET 4 DMX TRANSMITTER (UDP 6454):")
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+            Text("Art-Net 4 DMX Transmitter (UDP 6454):")
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(engine.currentTheme.headerText)
 
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("HOST / BROADCAST IP:")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Host / Broadcast IP:")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("255.255.255.255", text: $engine.artNetHost)
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 3)
@@ -14131,11 +15522,11 @@ struct ContentView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("UNIVERSE (0-32767):")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Universe (0-32767):")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("0", value: $engine.artNetUniverse, formatter: NumberFormatter())
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 3)
@@ -14146,11 +15537,11 @@ struct ContentView: View {
 
             // Quick DMX Triggers
             HStack(spacing: 4) {
-                Button("💡 FULL RIG 100%") {
+                Button("Full Rig 100%") {
                     engine.sendArtNetFullRig()
                     SoundEffect.presetSwitch.play(with: engine.soundPack)
                 }
-                .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(.black)
                 .padding(.vertical, 5)
                 .frame(maxWidth: .infinity)
@@ -14158,11 +15549,11 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .buttonStyle(.plain)
 
-                Button("🌑 BLACKOUT") {
+                Button("Blackout") {
                     engine.sendArtNetBlackout()
                     SoundEffect.presetSwitch.play(with: engine.soundPack)
                 }
-                .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(.white)
                 .padding(.vertical, 5)
                 .frame(maxWidth: .infinity)
@@ -14170,15 +15561,15 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .buttonStyle(.plain)
 
-                Button("🌈 RGB CHASE") {
+                Button("RGB Chase") {
                     engine.sendArtNetRGBChase()
                     SoundEffect.presetSwitch.play(with: engine.soundPack)
                 }
-                .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(.black)
                 .padding(.vertical, 5)
                 .frame(maxWidth: .infinity)
-                .background(Color.cyan)
+                .background(Color.accentColor)
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .buttonStyle(.plain)
             }
@@ -14186,12 +15577,12 @@ struct ContentView: View {
             // Hardware Vertical Fader Mirroring Toggle
             Toggle(isOn: $engine.artNetMirrorHardwareFaders) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("MIRROR HARDWARE FADERS VF1–VF8 TO DMX CH 1–8")
-                        .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                    Text("Mirror Hardware Faders Vf1–vf8 to DMX CH 1–8")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.artNetMirrorHardwareFaders ? Color.green : Color.white)
                     Text("Moving physical sliders immediately broadcasts UDP DMX packets")
-                        .font(.system(size: 11.0, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(white: 0.74))
                 }
             }
             .toggleStyle(.checkbox)
@@ -14201,18 +15592,18 @@ struct ContentView: View {
 
             // 8 Direct DMX Channel Sliders
             VStack(alignment: .leading, spacing: 2) {
-                Text("DMX CHANNELS 1–8 LIVE FADERS:")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.65))
+                Text("DMX Channels 1–8 Live Faders:")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.76))
 
                 HStack(spacing: 4) {
                     ForEach(0..<8) { ch in
                         VStack(spacing: 1) {
                             Text("Ch\(ch+1)")
-                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                .foregroundColor(Color(white: 0.6))
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                .foregroundColor(Color(white: 0.74))
                             Text("\(engine.artNetChannels[ch])")
-                                .font(.system(size: 11.0, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundColor(engine.currentTheme.accentPrimary)
                             Slider(
                                 value: Binding(
@@ -14241,17 +15632,17 @@ struct ContentView: View {
 
     private var showControlsACNContent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("ANSI E1.31 sACN TRANSMITTER (UDP 5568):")
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+            Text("ANSI E1.31 sACN Transmitter (UDP 5568):")
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(engine.currentTheme.headerText)
 
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("UNIVERSE (1-63999):")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Universe (1-63999):")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("1", value: $engine.sacnUniverse, formatter: NumberFormatter())
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 3)
@@ -14260,11 +15651,11 @@ struct ContentView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("PRIORITY (1-200):")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Priority (1-200):")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("100", value: $engine.sacnPriority, formatter: NumberFormatter())
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 3)
@@ -14274,11 +15665,11 @@ struct ContentView: View {
             }
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("UNICAST IP (LEAVE EMPTY FOR MULTICAST):")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.6))
+                Text("Unicast IP (Leave Empty for Multicast):")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.74))
                 TextField("Multicast 239.255.x.y", text: $engine.sacnHost)
-                    .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 3)
@@ -14287,11 +15678,11 @@ struct ContentView: View {
             }
 
             HStack(spacing: 4) {
-                Button("🌟 FULL RIG 100%") {
+                Button("Full Rig 100%") {
                     engine.sendsACNFullRig()
                     SoundEffect.presetSwitch.play(with: engine.soundPack)
                 }
-                .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(.black)
                 .padding(.vertical, 5)
                 .frame(maxWidth: .infinity)
@@ -14299,11 +15690,11 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .buttonStyle(.plain)
 
-                Button("🌑 BLACKOUT") {
+                Button("Blackout") {
                     engine.sendsACNBlackout()
                     SoundEffect.presetSwitch.play(with: engine.soundPack)
                 }
-                .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(.white)
                 .padding(.vertical, 5)
                 .frame(maxWidth: .infinity)
@@ -14320,18 +15711,18 @@ struct ContentView: View {
 
     private var showControlFeedbackContent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("CUSTOMIZABLE HARDWARE MIDI FEEDBACK:")
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+            Text("Customizable Hardware MIDI Feedback:")
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(engine.currentTheme.headerText)
 
             Toggle(isOn: $engine.hardwareFeedbackEnabled) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("LOCAL HARDWARE LED FEEDBACK")
-                        .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                    Text("Local Hardware LED Feedback")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(.white)
                     Text("When ON, pressing keys immediately updates BitchBoy LEDs locally based on feedback mode.")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(Color(white: 0.74))
                 }
             }
             .toggleStyle(.checkbox)
@@ -14341,12 +15732,12 @@ struct ContentView: View {
 
             Toggle(isOn: $engine.inboundMIDIEchoEnabled) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("DAW / INBOUND NOTE HARDWARE ECHO")
-                        .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                    Text("DAW / Inbound Note Hardware Echo")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(.white)
                     Text("When ON, incoming MIDI notes from QLab or DAWs light up the hardware key LEDs.")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(Color(white: 0.74))
                 }
             }
             .toggleStyle(.checkbox)
@@ -14355,14 +15746,14 @@ struct ContentView: View {
             .clipShape(RoundedRectangle(cornerRadius: 4))
 
             Text("Selected Control: \(engine.controls[engine.selectedIndex].label)")
-                .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                .font(.system(size: 13, weight: .medium).monospacedDigit())
                 .foregroundColor(engine.currentTheme.accentPrimary)
                 .padding(.top, 2)
 
             HStack(spacing: 4) {
-                Text("MODE:")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.6))
+                Text("Mode:")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.74))
                 Picker("", selection: Binding(
                     get: { engine.controls[engine.selectedIndex].feedbackMode },
                     set: { mode in
@@ -14399,19 +15790,18 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 5) {
                         Image(systemName: "apple.terminal.fill")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
 
-                        Text("PROTOCOL TERMINAL")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("Protocol Terminal")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
 
                         Circle()
-                            .fill(engine.isProtocolPaused ? Color.orange : Color(red: 0.2, green: 0.95, blue: 0.45))
+                            .fill(engine.isProtocolPaused ? Color.orange : Color.green)
                             .frame(width: 5.5, height: 5.5)
-                            .shadow(color: engine.isProtocolPaused ? Color.orange : Color.green, radius: 3)
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -14437,14 +15827,14 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 4) {
                             Image(systemName: tab.icon)
-                                .font(.system(size: 11.0 * scale, weight: .bold))
+                                .font(.system(size: 12 * scale, weight: .semibold))
                             Text(tab.rawValue)
-                                .font(.system(size: 11.0 * scale, weight: .bold, design: .default))
+                                .font(.system(size: 12 * scale, weight: .semibold, design: .default))
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 3.5)
                         .background(engine.terminalTab == tab ? engine.currentTheme.accentPrimary : Color.white.opacity(0.06))
-                        .foregroundColor(engine.terminalTab == tab ? .black : Color(white: 0.85))
+                        .foregroundColor(engine.terminalTab == tab ? .white : Color(white: 0.85))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                     }
                     .buttonStyle(.plain)
@@ -14497,14 +15887,14 @@ struct ContentView: View {
                                 engine.protocolFilter = filterType
                                 SoundEffect.keyTap.play(with: engine.soundPack)
                             }) {
-                                Text(filterType == .all ? "ALL" : (filterType == .midiIn ? "MIDI" : (filterType == .oscIn ? "OSC" : filterType.rawValue)))
-                                    .font(.system(size: 10.0 * scale, weight: .bold, design: .default))
+                                Text(filterType == .all ? "All" : (filterType == .midiIn ? "MIDI" : (filterType == .oscIn ? "OSC" : filterType.rawValue)))
+                                    .font(.system(size: 12 * scale, weight: .semibold, design: .default))
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 2.5)
                                     .background(engine.protocolFilter == filterType ? engine.currentTheme.accentPrimary : Color.white.opacity(0.06))
-                                    .foregroundColor(engine.protocolFilter == filterType ? .black : Color(white: 0.85))
+                                    .foregroundColor(engine.protocolFilter == filterType ? .white : Color(white: 0.85))
                                     .clipShape(RoundedRectangle(cornerRadius: 3.5))
                             }
                             .buttonStyle(.plain)
@@ -14518,7 +15908,7 @@ struct ContentView: View {
                         // Pause / Resume Toggle
                         Button(action: { engine.toggleProtocolLoggingPaused() }) {
                             Image(systemName: engine.isProtocolPaused ? "play.circle.fill" : "pause.circle.fill")
-                                .font(.system(size: 12.0 * scale, weight: .bold))
+                                .font(.system(size: 13 * scale, weight: .semibold))
                                 .foregroundColor(engine.isProtocolPaused ? Color.orange : Color(white: 0.85))
                                 .padding(2)
                         }
@@ -14528,7 +15918,7 @@ struct ContentView: View {
                         // Clear
                         Button(action: { engine.clearProtocolLogs() }) {
                             Image(systemName: "trash.fill")
-                                .font(.system(size: 11.0 * scale))
+                                .font(.system(size: 12 * scale))
                                 .foregroundColor(Color(white: 0.75))
                                 .padding(2)
                         }
@@ -14538,7 +15928,7 @@ struct ContentView: View {
                         // Copy
                         Button(action: { engine.exportProtocolLogsToClipboard() }) {
                             Image(systemName: "doc.on.doc")
-                                .font(.system(size: 11.0 * scale))
+                                .font(.system(size: 12 * scale))
                                 .foregroundColor(Color(white: 0.75))
                                 .padding(2)
                         }
@@ -14555,11 +15945,13 @@ struct ContentView: View {
                             Button("Inject MSC Go Command") { engine.injectTestProtocolPacket(type: .msc) }
                         } label: {
                             Image(systemName: "paperplane.fill")
-                                .font(.system(size: 11.0 * scale))
+                                .font(.system(size: 12 * scale))
                                 .foregroundColor(engine.currentTheme.accentPrimary)
                                 .padding(2)
                         }
-                        .menuStyle(.borderlessButton)
+                        .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                         .help("Inject mock protocol packet for testing")
                     }
                 }
@@ -14572,7 +15964,7 @@ struct ContentView: View {
                             .fill(engine.isOSCListenerActive ? Color.green : Color.yellow)
                             .frame(width: 4.5, height: 4.5)
                         Text("UDP :\(engine.oscIncomingPort)")
-                            .font(.system(size: 10 * scale, weight: .bold, design: .monospaced))
+                            .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
                             .foregroundColor(Color(white: 0.8))
                     }
                     .padding(.horizontal, 5)
@@ -14589,7 +15981,7 @@ struct ContentView: View {
                             SoundEffect.knobTick.play(with: engine.soundPack)
                         }) {
                             Image(systemName: "textformat.size.smaller")
-                                .font(.system(size: 9.5 * scale, weight: .bold))
+                                .font(.system(size: 11 * scale, weight: .semibold))
                                 .frame(width: 18 * scale, height: 17 * scale)
                                 .background(Color.white.opacity(0.06))
                                 .foregroundColor(engine.terminalFontSize <= 8.5 ? Color(white: 0.35) : Color(white: 0.85))
@@ -14600,7 +15992,7 @@ struct ContentView: View {
                         .accessibilityLabel("Decrease terminal font size")
 
                         Menu {
-                            Section("TERMINAL TEXT SIZE") {
+                            Section("Terminal Text Size") {
                                 Button("Tiny (8.5 pt)") { engine.setTerminalFontSize(8.5) }
                                 Button("Compact (10 pt)") { engine.setTerminalFontSize(10.0) }
                                 Button("Default (11.5 pt)") { engine.resetTerminalFontSize() }
@@ -14614,14 +16006,16 @@ struct ContentView: View {
                         } label: {
                             HStack(spacing: 1.5) {
                                 Text(String(format: "%.0fpt", engine.terminalFontSize))
-                                    .font(.system(size: 9 * scale, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 11 * scale, weight: .medium).monospacedDigit())
                                     .foregroundColor(engine.currentTheme.accentPrimary)
                             }
                             .padding(.horizontal, 4)
                             .frame(height: 17 * scale)
                             .background(Color.white.opacity(0.08))
                         }
-                        .menuStyle(.borderlessButton)
+                        .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                         .help("Choose terminal text size")
                         .accessibilityLabel("Terminal text size menu, current \(Int(round(engine.terminalFontSize))) points")
 
@@ -14630,7 +16024,7 @@ struct ContentView: View {
                             SoundEffect.knobTick.play(with: engine.soundPack)
                         }) {
                             Image(systemName: "textformat.size.larger")
-                                .font(.system(size: 9.5 * scale, weight: .bold))
+                                .font(.system(size: 11 * scale, weight: .semibold))
                                 .frame(width: 18 * scale, height: 17 * scale)
                                 .background(Color.white.opacity(0.06))
                                 .foregroundColor(engine.terminalFontSize >= 22.0 ? Color(white: 0.35) : Color(white: 0.85))
@@ -14669,12 +16063,12 @@ struct ContentView: View {
                         Image(systemName: "dot.radiowaves.left.and.right")
                             .font(.system(size: max(14, engine.terminalFontSize * 1.3) * scale))
                             .foregroundColor(engine.currentTheme.accentPrimary.opacity(0.5))
-                        Text("LISTENING FOR PROTOCOL PACKETS...")
-                            .font(.system(size: engine.terminalFontSize * scale, weight: .heavy, design: .monospaced))
-                            .foregroundColor(Color(white: 0.6))
+                        Text("Listening for Protocol Packets...")
+                            .font(.system(size: engine.terminalFontSize * scale, weight: .semibold).monospacedDigit())
+                            .foregroundColor(Color(white: 0.74))
                         Text("Send OSC to UDP :\(engine.oscIncomingPort) or trigger CoreMIDI")
-                            .font(.system(size: max(8.5, (engine.terminalFontSize - 1.0)) * scale, design: .monospaced))
-                            .foregroundColor(Color(white: 0.38))
+                            .font(.system(size: max(10, (engine.terminalFontSize - 1.0)) * scale, design: .monospaced))
+                            .foregroundColor(Color(white: 0.62))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -14696,7 +16090,7 @@ struct ContentView: View {
             // Bottom Quick OSC Command / Packet Injector Bar
             HStack(spacing: 4) {
                 Text("❯")
-                    .font(.system(size: (engine.terminalFontSize + 1.0) * scale, weight: .heavy, design: .monospaced))
+                    .font(.system(size: (engine.terminalFontSize + 1.0) * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.accentPrimary)
 
                 TextField("/address [arg]...", text: $terminalQuickCommand)
@@ -14707,11 +16101,11 @@ struct ContentView: View {
                         sendTerminalQuickCommand()
                     }
 
-                Button("SEND") {
+                Button("Send") {
                     sendTerminalQuickCommand()
                 }
-                .font(.system(size: max(9, engine.terminalFontSize - 0.5) * scale, weight: .heavy, design: .monospaced))
-                .foregroundColor(.black)
+                .font(.system(size: max(10.5, engine.terminalFontSize - 0.5) * scale, weight: .semibold).monospacedDigit())
+                .foregroundColor(.white)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2.5)
                 .background(engine.currentTheme.accentPrimary)
@@ -14752,15 +16146,15 @@ struct ContentView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Image(systemName: "network")
-                    .font(.system(size: 13.5 * scale, weight: .bold))
+                    .font(.system(size: 13 * scale, weight: .semibold))
                     .foregroundColor(engine.currentTheme.accentPrimary)
-                Text("HOST NETWORK INTERFACES")
-                    .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                Text("Host Network Interfaces")
+                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                 Spacer()
-                Text("TARGET IP ADDRESSES")
-                    .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.5))
+                Text("Target IP Addresses")
+                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.66))
             }
 
             ForEach(interfaces) { iface in
@@ -14769,20 +16163,20 @@ struct ContentView: View {
                         .fill(iface.isLoopback ? Color.blue : Color.green)
                         .frame(width: 5 * scale, height: 5 * scale)
                     Text(iface.name)
-                        .font(.system(size: 12.0 * scale, weight: .medium, design: .monospaced))
+                        .font(.system(size: 13 * scale, weight: .medium, design: .monospaced))
                         .foregroundColor(Color(white: 0.8))
                     Spacer()
                     Text(iface.ip)
-                        .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.accentPrimary)
                     Button(action: {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(iface.ip, forType: .string)
                         SoundEffect.keyTap.play(with: engine.soundPack)
-                        engine.log("📋 Copied \(iface.ip) to clipboard")
+                        engine.log("Copied \(iface.ip) to clipboard")
                     }) {
                         Image(systemName: "doc.on.doc")
-                            .font(.system(size: 11.5 * scale))
+                            .font(.system(size: 12 * scale))
                             .foregroundColor(Color(white: 0.7))
                     }
                     .buttonStyle(.plain)
@@ -14804,17 +16198,17 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Image(systemName: "antenna.radiowaves.left.and.right")
-                    .font(.system(size: 13.5 * scale, weight: .bold))
-                    .foregroundColor(Color(red: 0.96, green: 0.76, blue: 0.18))
-                Text("ACTIVE PROTOCOL RECEIVERS")
-                    .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 13 * scale, weight: .semibold))
+                    .foregroundColor(Color.yellow)
+                Text("Active Protocol Receivers")
+                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                 Spacer()
             }
 
             networkProtocolStatusRow(
-                title: "OSC UDP RECEIVER",
-                badge: engine.isOSCListenerActive ? "ONLINE" : "READY",
+                title: "OSC UDP Receiver",
+                badge: engine.isOSCListenerActive ? "Online" : "Ready",
                 badgeColor: engine.isOSCListenerActive ? .green : .yellow,
                 details: "IP: \(engine.oscIncomingHost) | Port: \(engine.oscIncomingPort)",
                 packets: "\(engine.oscPacketsCount) pkts",
@@ -14822,17 +16216,17 @@ struct ContentView: View {
             )
 
             networkProtocolStatusRow(
-                title: "CORE MIDI RECEIVER",
-                badge: engine.isConnected ? "HARDWARE ONLINE" : "LISTENING",
-                badgeColor: engine.isConnected ? .green : Color(red: 0.2, green: 0.8, blue: 1.0),
+                title: "Core MIDI Receiver",
+                badge: engine.isConnected ? "Hardware Online" : "Listening",
+                badgeColor: engine.isConnected ? .green : Color.cyan,
                 details: "Dev: \(engine.selectedMIDIInputDevice) | \(engine.selectedMIDIInputChannel == 0 ? "Omni (All Ch)" : "Ch \(engine.selectedMIDIInputChannel)")",
                 packets: "\(engine.midiPacketsCount) msgs",
                 scale: scale
             )
 
             networkProtocolStatusRow(
-                title: "ART-NET 4 DMX",
-                badge: engine.isArtNetListenerActive ? "ONLINE" : "READY",
+                title: "Art-Net 4 DMX",
+                badge: engine.isArtNetListenerActive ? "Online" : "Ready",
                 badgeColor: engine.isArtNetListenerActive ? .green : .yellow,
                 details: "IP: \(engine.artNetIncomingHost) | Port: \(engine.artNetIncomingPort) | Univ: \(engine.artNetIncomingUniverse)",
                 packets: "\(engine.dmxPacketsCount) frames",
@@ -14841,7 +16235,7 @@ struct ContentView: View {
 
             networkProtocolStatusRow(
                 title: "sACN ANSI E1.31",
-                badge: engine.issACNListenerActive ? "ONLINE" : "READY",
+                badge: engine.issACNListenerActive ? "Online" : "Ready",
                 badgeColor: engine.issACNListenerActive ? .green : .yellow,
                 details: "Port: \(engine.sacnIncomingPort) | Univ: \(engine.sacnIncomingUniverse)",
                 packets: "\(engine.dmxPacketsCount) frames",
@@ -14849,9 +16243,9 @@ struct ContentView: View {
             )
 
             networkProtocolStatusRow(
-                title: "MIDI SHOW CONTROL (MSC)",
+                title: "MIDI Show Control (MSC)",
                 badge: "ACTIVE",
-                badgeColor: Color(red: 0.85, green: 0.45, blue: 1.0),
+                badgeColor: Color.purple,
                 details: "Dev ID: \(engine.mscDeviceID) | Format: \(engine.mscCommandFormat.rawValue)",
                 packets: "\(engine.mscPacketsCount) cues",
                 scale: scale
@@ -14865,11 +16259,11 @@ struct ContentView: View {
 
     private func telemetryCountersRow(scale: CGFloat) -> some View {
         HStack(spacing: 4) {
-            telemetryCounterPill(title: "TOTAL RX", value: "\(engine.totalPacketsReceived)", color: engine.currentTheme.accentPrimary, scale: scale)
-            telemetryCounterPill(title: "MIDI RX", value: "\(engine.midiPacketsCount)", color: Color(red: 0.2, green: 0.95, blue: 0.5), scale: scale)
-            telemetryCounterPill(title: "OSC RX", value: "\(engine.oscPacketsCount)", color: Color(red: 1.0, green: 0.65, blue: 0.2), scale: scale)
-            telemetryCounterPill(title: "DMX RX", value: "\(engine.dmxPacketsCount)", color: Color(red: 0.95, green: 0.85, blue: 0.25), scale: scale)
-            telemetryCounterPill(title: "MSC RX", value: "\(engine.mscPacketsCount)", color: Color(red: 0.45, green: 0.75, blue: 1.0), scale: scale)
+            telemetryCounterPill(title: "Total RX", value: "\(engine.totalPacketsReceived)", color: engine.currentTheme.accentPrimary, scale: scale)
+            telemetryCounterPill(title: "MIDI RX", value: "\(engine.midiPacketsCount)", color: Color.green, scale: scale)
+            telemetryCounterPill(title: "OSC RX", value: "\(engine.oscPacketsCount)", color: Color.orange, scale: scale)
+            telemetryCounterPill(title: "DMX RX", value: "\(engine.dmxPacketsCount)", color: Color.yellow, scale: scale)
+            telemetryCounterPill(title: "MSC RX", value: "\(engine.mscPacketsCount)", color: Color.blue, scale: scale)
         }
     }
 
@@ -14881,11 +16275,11 @@ struct ContentView: View {
             }) {
                 HStack(spacing: 3) {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 12.5 * scale, weight: .bold))
-                    Text("CONFIGURE RECEIVING PORTS & DEVICES")
-                        .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 13 * scale, weight: .semibold))
+                    Text("Configure Receiving Ports & Devices")
+                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                 }
-                .foregroundColor(.black)
+                .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
                 .background(engine.currentTheme.accentPrimary)
@@ -14899,9 +16293,9 @@ struct ContentView: View {
             }) {
                 HStack(spacing: 3) {
                     Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 12.5 * scale, weight: .bold))
-                    Text("RE-SCAN")
-                        .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 13 * scale, weight: .semibold))
+                    Text("Re-Scan")
+                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                 }
                 .foregroundColor(.white)
                 .padding(.horizontal, 8)
@@ -14917,11 +16311,11 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(title)
-                    .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                 Spacer()
                 Text(badge)
-                    .font(.system(size: 11.0 * scale, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.black)
                     .padding(.horizontal, 3.5)
                     .padding(.vertical, 1)
@@ -14930,11 +16324,11 @@ struct ContentView: View {
             }
             HStack {
                 Text(details)
-                    .font(.system(size: 11.5 * scale, design: .monospaced))
+                    .font(.system(size: 12 * scale))
                     .foregroundColor(Color(white: 0.7))
                 Spacer()
                 Text(packets)
-                    .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
                     .foregroundColor(badgeColor)
             }
         }
@@ -14946,10 +16340,10 @@ struct ContentView: View {
     private func telemetryCounterPill(title: String, value: String, color: Color, scale: CGFloat) -> some View {
         VStack(spacing: 1.5) {
             Text(title)
-                .font(.system(size: 10.5 * scale, weight: .bold, design: .monospaced))
-                .foregroundColor(Color(white: 0.55))
+                .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                .foregroundColor(Color(white: 0.70))
             Text(value)
-                .font(.system(size: 13.5 * scale, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                 .foregroundColor(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
@@ -14991,15 +16385,15 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Image(systemName: "bolt.fill")
-                    .font(.system(size: 11 * scale, weight: .bold))
+                    .font(.system(size: 12 * scale, weight: .semibold))
                     .foregroundColor(engine.currentTheme.accentPrimary)
-                Text("PROMOTION 120 FPS & GRAPHICS PERFORMANCE")
-                    .font(.system(size: 11 * scale, weight: .heavy, design: .monospaced))
+                Text("Promotion 120 FPS & Graphics Performance")
+                    .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
                 Spacer()
                 Text("\(engine.targetFPS) FPS")
-                    .font(.system(size: 10 * scale, weight: .heavy, design: .monospaced))
-                    .foregroundColor(engine.targetFPS == 120 ? Color(red: 0.2, green: 0.95, blue: 0.5) : Color.cyan)
+                    .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
+                    .foregroundColor(engine.targetFPS == 120 ? Color.green : Color.accentColor)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Color.black.opacity(0.6))
@@ -15007,7 +16401,7 @@ struct ContentView: View {
             }
 
             Text("Ultra-smooth high refresh rate ProMotion rendering for reactive key shockwaves and procedural lighting, with intelligent USB MIDI rate-limiting to preserve hardware throughput.")
-                .font(.system(size: 9.5 * scale, weight: .regular, design: .monospaced))
+                .font(.system(size: 11 * scale))
                 .foregroundColor(Color(white: 0.70))
 
             HStack(spacing: 8) {
@@ -15018,11 +16412,11 @@ struct ContentView: View {
                         Image(systemName: engine.targetFPS == 120 ? "checkmark.circle.fill" : "circle")
                         Text("120 FPS // ProMotion Ultra")
                     }
-                    .font(.system(size: 10.5 * scale, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
-                    .background(engine.targetFPS == 120 ? Color(red: 0.12, green: 0.35, blue: 0.20) : Color.white.opacity(0.08))
-                    .foregroundColor(engine.targetFPS == 120 ? Color(red: 0.3, green: 0.98, blue: 0.6) : .white)
+                    .background(engine.targetFPS == 120 ? Color.green : Color.white.opacity(0.08))
+                    .foregroundColor(engine.targetFPS == 120 ? Color.green : .white)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
@@ -15034,11 +16428,11 @@ struct ContentView: View {
                         Image(systemName: engine.targetFPS == 60 ? "checkmark.circle.fill" : "circle")
                         Text("60 FPS // Standard (Power Saver)")
                     }
-                    .font(.system(size: 10.5 * scale, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
-                    .background(engine.targetFPS == 60 ? Color.cyan.opacity(0.25) : Color.white.opacity(0.08))
-                    .foregroundColor(engine.targetFPS == 60 ? Color.cyan : .white)
+                    .background(engine.targetFPS == 60 ? Color.accentColor.opacity(0.25) : Color.white.opacity(0.08))
+                    .foregroundColor(engine.targetFPS == 60 ? Color.accentColor : .white)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
@@ -15049,19 +16443,19 @@ struct ContentView: View {
                     Circle()
                         .fill(Color.green)
                         .frame(width: 5, height: 5)
-                    Text("LIVE FPS: \(String(format: "%.1f", engine.measuredFPS))")
-                        .font(.system(size: 9 * scale, weight: .bold, design: .monospaced))
+                    Text("Live FPS: \(String(format: "%.1f", engine.measuredFPS))")
+                        .font(.system(size: 11 * scale, weight: .medium).monospacedDigit())
                         .foregroundColor(Color.green)
                 }
                 HStack(spacing: 4) {
-                    Text("FRAME LATENCY: \(String(format: "%.2f", engine.frameLatencyMs)) ms")
-                        .font(.system(size: 9 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.65))
+                    Text("Frame Latency: \(String(format: "%.2f", engine.frameLatencyMs)) ms")
+                        .font(.system(size: 11 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.76))
                 }
                 HStack(spacing: 4) {
-                    Text("HARDWARE BUS: 60Hz THROTTLED")
-                        .font(.system(size: 9 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.65))
+                    Text("Hardware Bus: 60 Hz Throttled")
+                        .font(.system(size: 11 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.76))
                 }
             }
             .padding(.top, 2)
@@ -15076,14 +16470,14 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.uturn.backward.circle.fill")
-                    .font(.system(size: 11 * scale, weight: .bold))
+                    .font(.system(size: 12 * scale, weight: .semibold))
                     .foregroundColor(engine.currentTheme.accentPrimary)
-                Text("UNDO STEPS MEMORY & RECOVERY")
-                    .font(.system(size: 11 * scale, weight: .heavy, design: .monospaced))
+                Text("Undo Steps Memory & Recovery")
+                    .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
                 Spacer()
-                Text("\(engine.undoStepsCount) / \(engine.maxUndoSteps) STEPS")
-                    .font(.system(size: 10 * scale, weight: .heavy, design: .monospaced))
+                Text("\(engine.undoStepsCount) / \(engine.maxUndoSteps) Steps")
+                    .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.accentPrimary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -15092,12 +16486,12 @@ struct ContentView: View {
             }
 
             Text("Deep snapshot buffer allows rolling back any control customization, LED velocity, macro, or FX frame changes.")
-                .font(.system(size: 9.5 * scale, weight: .regular, design: .monospaced))
+                .font(.system(size: 11 * scale))
                 .foregroundColor(Color(white: 0.70))
 
             HStack(spacing: 8) {
-                Text("BUFFER LIMIT:")
-                    .font(.system(size: 10 * scale, weight: .bold, design: .monospaced))
+                Text("Buffer Limit:")
+                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
                     .foregroundColor(Color(white: 0.75))
 
                 Slider(value: Binding(
@@ -15110,7 +16504,7 @@ struct ContentView: View {
                 .tint(engine.currentTheme.accentPrimary)
 
                 Text("\(engine.maxUndoSteps)")
-                    .font(.system(size: 11 * scale, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.accentPrimary)
                     .frame(width: 35, alignment: .trailing)
             }
@@ -15121,9 +16515,9 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.uturn.backward")
-                        Text("UNDO (⌘Z)")
+                        Text("Undo (⌘Z)")
                     }
-                    .font(.system(size: 10 * scale, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(Color.white.opacity(engine.canUndo ? 0.12 : 0.04))
@@ -15138,9 +16532,9 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.uturn.forward")
-                        Text("REDO (⇧⌘Z)")
+                        Text("Redo (⇧⌘Z)")
                     }
-                    .font(.system(size: 10 * scale, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(Color.white.opacity(engine.canRedo ? 0.12 : 0.04))
@@ -15157,13 +16551,13 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 4) {
                         Image(systemName: "trash.fill")
-                        Text("CLEAR HISTORY")
+                        Text("Clear History")
                     }
-                    .font(.system(size: 9.5 * scale, weight: .bold, design: .monospaced))
+                    .font(.system(size: 11 * scale, weight: .medium).monospacedDigit())
                     .padding(.horizontal, 7)
                     .padding(.vertical, 4)
                     .background(Color.red.opacity(0.20))
-                    .foregroundColor(Color(red: 1, green: 0.55, blue: 0.55))
+                    .foregroundColor(Color(white: 0.92))
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
@@ -15180,13 +16574,13 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Image(systemName: "textformat.size")
-                    .foregroundColor(Color(red: 0.98, green: 0.78, blue: 0.25))
-                Text("TERMINAL TEXT & DISPLAY SETTINGS")
-                    .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                    .foregroundColor(Color.yellow)
+                Text("Terminal Text & Display Settings")
+                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                 Spacer()
                 Text(String(format: "%.1f pt", engine.terminalFontSize))
-                    .font(.system(size: 11.5 * scale, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.accentPrimary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -15195,24 +16589,24 @@ struct ContentView: View {
             }
 
             Text("Adjust font size of incoming protocol packets (MIDI, OSC, DMX, SYS) and outgoing prompt commands:")
-                .font(.system(size: 10.5 * scale, design: .monospaced))
-                .foregroundColor(Color(white: 0.65))
+                .font(.system(size: 12 * scale))
+                .foregroundColor(Color(white: 0.76))
 
             HStack(spacing: 8) {
-                Text("A").font(.system(size: 9.5 * scale, weight: .bold)).foregroundColor(Color(white: 0.6))
+                Text("A").font(.system(size: 11 * scale, weight: .semibold)).foregroundColor(Color(white: 0.74))
                 Slider(value: Binding(
                     get: { engine.terminalFontSize },
                     set: { engine.setTerminalFontSize($0) }
                 ), in: 8.5...22.0, step: 0.5)
                 .tint(engine.currentTheme.accentPrimary)
-                Text("A").font(.system(size: 16.0 * scale, weight: .bold)).foregroundColor(.white)
+                Text("A").font(.system(size: 15 * scale, weight: .semibold)).foregroundColor(.white)
 
-                Button("DEFAULT") {
+                Button("Default") {
                     engine.resetTerminalFontSize()
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }
-                .font(.system(size: 10.0 * scale, weight: .heavy, design: .monospaced))
-                .foregroundColor(.black)
+                .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
+                .foregroundColor(.white)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
                 .background(engine.currentTheme.accentPrimary)
@@ -15222,16 +16616,16 @@ struct ContentView: View {
 
             // Quick preset pills
             HStack(spacing: 3) {
-                Text("PRESETS:")
-                    .font(.system(size: 10.0 * scale, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.5))
+                Text("Presets:")
+                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.66))
                 ForEach([(8.5, "Tiny 8.5pt"), (10.0, "Compact 10pt"), (11.5, "Default 11.5pt"), (13.5, "Medium 13.5pt"), (16.0, "Large 16pt"), (18.0, "X-Large 18pt")], id: \.0) { sizeVal, label in
                     Button(action: {
                         engine.setTerminalFontSize(CGFloat(sizeVal))
                         SoundEffect.keyTap.play(with: engine.soundPack)
                     }) {
                         Text(label)
-                            .font(.system(size: 9.5 * scale, weight: .bold, design: .monospaced))
+                            .font(.system(size: 11 * scale, weight: .medium).monospacedDigit())
                             .padding(.horizontal, 4)
                             .padding(.vertical, 2)
                             .background(abs(engine.terminalFontSize - CGFloat(sizeVal)) < 0.25 ? engine.currentTheme.accentPrimary.opacity(0.3) : Color.white.opacity(0.06))
@@ -15244,35 +16638,35 @@ struct ContentView: View {
 
             // Live Preview Box
             VStack(alignment: .leading, spacing: 3) {
-                Text("LIVE TERMINAL PREVIEW:")
-                    .font(.system(size: 9.5 * scale, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.5))
+                Text("Live Terminal Preview:")
+                    .font(.system(size: 11 * scale, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.66))
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text("13:40:12.000")
-                            .font(.system(size: max(8, engine.terminalFontSize - 0.5) * scale, design: .monospaced))
-                            .foregroundColor(Color(white: 0.45))
+                            .font(.system(size: max(9.5, engine.terminalFontSize - 0.5) * scale, design: .monospaced))
+                            .foregroundColor(Color(white: 0.64))
                             .frame(width: max(58 * scale, engine.terminalFontSize * scale * 6.5), alignment: .leading)
-                        Text("MIDI OUT")
-                            .font(.system(size: max(8, engine.terminalFontSize - 0.5) * scale, weight: .heavy, design: .monospaced))
+                        Text("MIDI Out")
+                            .font(.system(size: max(9.5, engine.terminalFontSize - 0.5) * scale, weight: .semibold).monospacedDigit())
                             .foregroundColor(.black)
                             .padding(.horizontal, 3.5)
                             .padding(.vertical, 1)
-                            .background(Color(red: 0.2, green: 0.95, blue: 0.85))
+                            .background(Color.teal)
                             .clipShape(RoundedRectangle(cornerRadius: 2.5))
                             .frame(width: max(48 * scale, engine.terminalFontSize * scale * 5.0), alignment: .leading)
                         Text("CC #5 Value: 127")
-                            .font(.system(size: engine.terminalFontSize * scale, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color(red: 0.2, green: 0.95, blue: 0.85))
+                            .font(.system(size: engine.terminalFontSize * scale, weight: .medium).monospacedDigit())
+                            .foregroundColor(Color.teal)
                         Spacer()
                         Text("B0 05 7F")
-                            .font(.system(size: max(7.5, engine.terminalFontSize - 1.0) * scale, design: .monospaced))
-                            .foregroundColor(Color(white: 0.38))
+                            .font(.system(size: max(9, engine.terminalFontSize - 1.0) * scale, design: .monospaced))
+                            .foregroundColor(Color(white: 0.62))
                     }
                     HStack(spacing: 4) {
                         Text("❯")
-                            .font(.system(size: (engine.terminalFontSize + 1.0) * scale, weight: .heavy, design: .monospaced))
+                            .font(.system(size: (engine.terminalFontSize + 1.0) * scale, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.accentPrimary)
                         Text("/qlab/cue/1/start")
                             .font(.system(size: engine.terminalFontSize * scale, design: .monospaced))
@@ -15288,25 +16682,25 @@ struct ContentView: View {
         .padding(6)
         .background(Color.white.opacity(0.03))
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(red: 0.98, green: 0.78, blue: 0.25).opacity(0.3), lineWidth: 0.8))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.yellow.opacity(0.3), lineWidth: 0.8))
     }
 
     private func settingsTopHeader(scale: CGFloat) -> some View {
         HStack {
             Image(systemName: "slider.horizontal.3")
-                .font(.system(size: 13.5 * scale, weight: .bold))
-                .foregroundColor(Color(red: 0.96, green: 0.76, blue: 0.18))
-            Text("PROTOCOL RECEIVING CONFIGURATION")
-                .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13 * scale, weight: .semibold))
+                .foregroundColor(Color.yellow)
+            Text("Protocol Receiving Configuration")
+                .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                 .foregroundColor(.white)
             Spacer()
             Button(action: {
                 engine.terminalTab = .console
                 SoundEffect.keyTap.play(with: engine.soundPack)
             }) {
-                Text("DONE")
-                    .font(.system(size: 11.5 * scale, weight: .heavy, design: .monospaced))
-                    .foregroundColor(.black)
+                Text("Done")
+                    .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.white)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(engine.currentTheme.accentPrimary)
@@ -15321,9 +16715,9 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Image(systemName: "wave.3.forward.circle.fill")
-                    .foregroundColor(Color(red: 1.0, green: 0.65, blue: 0.2))
-                Text("1. OSC (OPEN SOUND CONTROL) RECEIVER")
-                    .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                    .foregroundColor(Color.orange)
+                Text("OSC (Open Sound Control) Receiver")
+                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                 Spacer()
                 Circle()
@@ -15333,29 +16727,29 @@ struct ContentView: View {
 
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("RECEIVING PORT:")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Receiving Port:")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("8000", value: Binding(get: { Int(engine.oscIncomingPort) }, set: { engine.oscIncomingPort = UInt16(clamping: $0) }), formatter: NumberFormatter())
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5 * scale, design: .monospaced))
+                        .font(.system(size: 13 * scale, design: .monospaced))
                         .frame(width: 75 * scale)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("RECEIVING IP / BIND HOST:")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Receiving IP / Bind Host:")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("0.0.0.0 (All Interfaces)", text: $engine.oscIncomingHost)
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5 * scale, design: .monospaced))
+                        .font(.system(size: 13 * scale, design: .monospaced))
                 }
             }
 
             HStack(spacing: 3) {
-                Text("PRESETS:")
-                    .font(.system(size: 11.0 * scale, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.5))
+                Text("Presets:")
+                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.66))
                 ForEach([(8000, "8000 (Default)"), (53000, "53000 (QLab)"), (9000, "9000 (Resolume)"), (7000, "7000 (TouchOSC)")], id: \.0) { portVal, label in
                     Button(action: {
                         engine.oscIncomingPort = UInt16(portVal)
@@ -15363,11 +16757,11 @@ struct ContentView: View {
                         SoundEffect.keyTap.play(with: engine.soundPack)
                     }) {
                         Text(label)
-                            .font(.system(size: 11.0 * scale, weight: .bold, design: .monospaced))
+                            .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
                             .padding(.horizontal, 4)
                             .padding(.vertical, 2)
-                            .background(engine.oscIncomingPort == UInt16(portVal) ? Color(red: 1.0, green: 0.65, blue: 0.2).opacity(0.3) : Color.white.opacity(0.06))
-                            .foregroundColor(engine.oscIncomingPort == UInt16(portVal) ? Color(red: 1.0, green: 0.65, blue: 0.2) : Color(white: 0.75))
+                            .background(engine.oscIncomingPort == UInt16(portVal) ? Color.orange.opacity(0.3) : Color.white.opacity(0.06))
+                            .foregroundColor(engine.oscIncomingPort == UInt16(portVal) ? Color.orange : Color(white: 0.75))
                             .clipShape(RoundedRectangle(cornerRadius: 3))
                     }
                     .buttonStyle(.plain)
@@ -15379,13 +16773,13 @@ struct ContentView: View {
             }) {
                 HStack(spacing: 3) {
                     Image(systemName: "arrow.clockwise")
-                    Text("APPLY & RESTART OSC LISTENER")
+                    Text("Apply & Restart OSC Listener")
                 }
-                .font(.system(size: 11.5 * scale, weight: .heavy, design: .monospaced))
+                .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                 .foregroundColor(.black)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(Color(red: 1.0, green: 0.65, blue: 0.2))
+                .background(Color.orange)
                 .clipShape(RoundedRectangle(cornerRadius: 3.5))
             }
             .buttonStyle(.plain)
@@ -15393,16 +16787,16 @@ struct ContentView: View {
         .padding(6)
         .background(Color.white.opacity(0.03))
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(red: 1.0, green: 0.65, blue: 0.2).opacity(0.3), lineWidth: 0.8))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange.opacity(0.3), lineWidth: 0.8))
     }
 
     private func midiSettingsCard(scale: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Image(systemName: "pianokeys.fill")
-                    .foregroundColor(Color(red: 0.2, green: 0.95, blue: 0.5))
-                Text("2. CORE MIDI RECEIVING DEVICE & CHANNEL")
-                    .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                    .foregroundColor(Color.green)
+                Text("Core MIDI Receiving Device & Channel")
+                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                 Spacer()
                 Circle()
@@ -15411,12 +16805,12 @@ struct ContentView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("RECEIVING MIDI INPUT DEVICE:")
-                    .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(white: 0.6))
+                Text("Receiving MIDI Input Device:")
+                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.74))
                 Picker("", selection: $engine.selectedMIDIInputDevice) {
-                    Text("OMNI // ALL CONNECTED MIDI DEVICES").tag("ALL")
-                    Text("AUTO-DETECT (BITCHBOY HARDWARE ONLY)").tag("AUTO")
+                    Text("Omni · All Connected MIDI Devices").tag("ALL")
+                    Text("Auto-Detect (BitchBoy Hardware Only)").tag("AUTO")
                     ForEach(engine.availableInputSources, id: \.self) { srcName in
                         Text(srcName).tag(srcName)
                     }
@@ -15429,13 +16823,13 @@ struct ContentView: View {
 
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("RECEIVING CHANNEL:")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Receiving Channel:")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     Picker("", selection: $engine.selectedMIDIInputChannel) {
-                        Text("OMNI (ALL CHANNELS)").tag(0)
+                        Text("Omni (All Channels)").tag(0)
                         ForEach(1...16, id: \.self) { ch in
-                            Text("CHANNEL \(ch)").tag(ch)
+                            Text("Channel \(ch)").tag(ch)
                         }
                     }
                     .pickerStyle(.menu)
@@ -15450,17 +16844,17 @@ struct ContentView: View {
                 Button(action: {
                     engine.scanForBitchBoy()
                     SoundEffect.keyTap.play(with: engine.soundPack)
-                    engine.log("🔄 Scanned CoreMIDI: \(engine.availableInputSources.count) input sources available")
+                    engine.log("Scanned CoreMIDI: \(engine.availableInputSources.count) input sources available")
                 }) {
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.triangle.2.circlepath")
-                        Text("RE-SCAN MIDI")
+                        Text("Re-Scan MIDI")
                     }
-                    .font(.system(size: 11.5 * scale, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.black)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)
-                    .background(Color(red: 0.2, green: 0.95, blue: 0.5))
+                    .background(Color.green)
                     .clipShape(RoundedRectangle(cornerRadius: 3.5))
                 }
                 .buttonStyle(.plain)
@@ -15469,16 +16863,16 @@ struct ContentView: View {
         .padding(6)
         .background(Color.white.opacity(0.03))
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(red: 0.2, green: 0.95, blue: 0.5).opacity(0.3), lineWidth: 0.8))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.green.opacity(0.3), lineWidth: 0.8))
     }
 
     private func artNetSettingsCard(scale: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Image(systemName: "lightbulb.fill")
-                    .foregroundColor(Color(red: 0.95, green: 0.85, blue: 0.25))
-                Text("3. ART-NET 4 DMX RECEIVER")
-                    .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                    .foregroundColor(Color.yellow)
+                Text("Art-Net 4 DMX Receiver")
+                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                 Spacer()
                 Toggle("", isOn: $engine.isArtNetListenerActive)
@@ -15495,31 +16889,31 @@ struct ContentView: View {
 
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("RECEIVING UDP PORT:")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Receiving UDP Port:")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("6454", value: Binding(get: { Int(engine.artNetIncomingPort) }, set: { engine.artNetIncomingPort = UInt16(clamping: $0) }), formatter: NumberFormatter())
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5 * scale, design: .monospaced))
+                        .font(.system(size: 13 * scale, design: .monospaced))
                         .frame(width: 75 * scale)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("RECEIVING IP / BIND:")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Receiving IP / Bind:")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("0.0.0.0", text: $engine.artNetIncomingHost)
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5 * scale, design: .monospaced))
+                        .font(.system(size: 13 * scale, design: .monospaced))
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("UNIVERSE:")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Universe:")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("0", value: Binding(get: { Int(engine.artNetIncomingUniverse) }, set: { engine.artNetIncomingUniverse = UInt16(clamping: $0) }), formatter: NumberFormatter())
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5 * scale, design: .monospaced))
+                        .font(.system(size: 13 * scale, design: .monospaced))
                         .frame(width: 50 * scale)
                 }
             }
@@ -15529,13 +16923,13 @@ struct ContentView: View {
             }) {
                 HStack(spacing: 3) {
                     Image(systemName: "arrow.clockwise")
-                    Text("APPLY & RESTART ART-NET LISTENER")
+                    Text("Apply & Restart Art-Net Listener")
                 }
-                .font(.system(size: 11.5 * scale, weight: .heavy, design: .monospaced))
+                .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                 .foregroundColor(.black)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(Color(red: 0.95, green: 0.85, blue: 0.25))
+                .background(Color.yellow)
                 .clipShape(RoundedRectangle(cornerRadius: 3.5))
             }
             .buttonStyle(.plain)
@@ -15543,16 +16937,16 @@ struct ContentView: View {
         .padding(6)
         .background(Color.white.opacity(0.03))
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(red: 0.95, green: 0.85, blue: 0.25).opacity(0.3), lineWidth: 0.8))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.yellow.opacity(0.3), lineWidth: 0.8))
     }
 
     private func sacnSettingsCard(scale: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Image(systemName: "sparkles")
-                    .foregroundColor(Color(red: 0.3, green: 0.85, blue: 1.0))
-                Text("4. sACN (ANSI E1.31) RECEIVER")
-                    .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                    .foregroundColor(Color.accentColor)
+                Text("sACN (ANSI E1.31) Receiver")
+                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                 Spacer()
                 Toggle("", isOn: $engine.issACNListenerActive)
@@ -15569,31 +16963,31 @@ struct ContentView: View {
 
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("RECEIVING UDP PORT:")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Receiving UDP Port:")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("5568", value: Binding(get: { Int(engine.sacnIncomingPort) }, set: { engine.sacnIncomingPort = UInt16(clamping: $0) }), formatter: NumberFormatter())
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5 * scale, design: .monospaced))
+                        .font(.system(size: 13 * scale, design: .monospaced))
                         .frame(width: 75 * scale)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("MULTICAST / UNICAST IP:")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Multicast / Unicast IP:")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("0.0.0.0 (All Multicast)", text: $engine.sacnIncomingHost)
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5 * scale, design: .monospaced))
+                        .font(.system(size: 13 * scale, design: .monospaced))
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("UNIVERSE:")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Universe:")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     TextField("1", value: Binding(get: { Int(engine.sacnIncomingUniverse) }, set: { engine.sacnIncomingUniverse = UInt16(clamping: $0) }), formatter: NumberFormatter())
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5 * scale, design: .monospaced))
+                        .font(.system(size: 13 * scale, design: .monospaced))
                         .frame(width: 50 * scale)
                 }
             }
@@ -15603,13 +16997,13 @@ struct ContentView: View {
             }) {
                 HStack(spacing: 3) {
                     Image(systemName: "arrow.clockwise")
-                    Text("APPLY & RESTART sACN LISTENER")
+                    Text("Apply & Restart sACN Listener")
                 }
-                .font(.system(size: 11.5 * scale, weight: .heavy, design: .monospaced))
+                .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                 .foregroundColor(.black)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(Color(red: 0.3, green: 0.85, blue: 1.0))
+                .background(Color.accentColor)
                 .clipShape(RoundedRectangle(cornerRadius: 3.5))
             }
             .buttonStyle(.plain)
@@ -15617,25 +17011,25 @@ struct ContentView: View {
         .padding(6)
         .background(Color.white.opacity(0.03))
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(red: 0.3, green: 0.85, blue: 1.0).opacity(0.3), lineWidth: 0.8))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor.opacity(0.3), lineWidth: 0.8))
     }
 
     private func mscSettingsCard(scale: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Image(systemName: "theatermasks.fill")
-                    .foregroundColor(Color(red: 0.85, green: 0.45, blue: 1.0))
-                Text("5. MSC (MIDI SHOW CONTROL) RECEIVER")
-                    .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                    .foregroundColor(Color.purple)
+                Text("MSC (MIDI Show Control) Receiver")
+                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                 Spacer()
             }
 
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("RECEIVING DEVICE ID (0..127):")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Receiving Device ID (0..127):")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     Picker("", selection: $engine.mscDeviceID) {
                         Text("1 (Default)").tag(UInt8(1))
                         ForEach(0..<16) { id in
@@ -15650,9 +17044,9 @@ struct ContentView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("COMMAND FORMAT:")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(white: 0.6))
+                    Text("Command Format:")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color(white: 0.74))
                     Picker("", selection: $engine.mscCommandFormat) {
                         ForEach(MSCCommandFormat.allCases) { fmt in
                             Text(fmt.label).tag(fmt)
@@ -15665,14 +17059,14 @@ struct ContentView: View {
 
             Toggle(isOn: $engine.mscAutoTriggerOnInbound) {
                 Text("Auto-Trigger Cues on Incoming MSC Commands")
-                    .font(.system(size: 11.5 * scale, design: .monospaced))
+                    .font(.system(size: 12 * scale))
                     .foregroundColor(Color(white: 0.8))
             }
         }
         .padding(6)
         .background(Color.white.opacity(0.03))
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(red: 0.85, green: 0.45, blue: 1.0).opacity(0.3), lineWidth: 0.8))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.purple.opacity(0.3), lineWidth: 0.8))
     }
 
     private func settingsBottomSaveButton(scale: CGFloat) -> some View {
@@ -15680,14 +17074,14 @@ struct ContentView: View {
             engine.saveProtocolSettings()
             engine.terminalTab = .console
             SoundEffect.presetSwitch.play(with: engine.soundPack)
-            engine.log("💾 All Protocol Receiving Settings Saved & Applied")
+            engine.log("All Protocol Receiving Settings Saved & Applied")
         }) {
             HStack(spacing: 4) {
                 Image(systemName: "checkmark.circle.fill")
-                Text("SAVE & APPLY ALL PROTOCOL SETTINGS")
+                Text("Save & Apply All Protocol Settings")
             }
-            .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
-            .foregroundColor(.black)
+            .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
+            .foregroundColor(.white)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 5)
             .background(engine.currentTheme.accentPrimary)
@@ -15712,14 +17106,14 @@ struct ContentView: View {
         return HStack(alignment: .center, spacing: 4) {
             // Timestamp
             Text(timeStr)
-                .font(.system(size: max(8, baseFontSize - 0.5), weight: .regular, design: .monospaced))
-                .foregroundColor(Color(white: 0.45))
+                .font(.system(size: max(9.5, baseFontSize - 0.5), weight: .regular, design: .monospaced))
+                .foregroundColor(Color(white: 0.64))
                 .lineLimit(1)
                 .frame(width: timestampWidth, alignment: .leading)
 
             // Protocol Type Badge
             Text(event.type.rawValue)
-                .font(.system(size: max(8, baseFontSize - 0.5), weight: .heavy, design: .monospaced))
+                .font(.system(size: max(9.5, baseFontSize - 0.5), weight: .semibold).monospacedDigit())
                 .foregroundColor(.black)
                 .padding(.horizontal, 3.5)
                 .padding(.vertical, 1)
@@ -15729,14 +17123,14 @@ struct ContentView: View {
 
             // Command / Address
             Text(event.command)
-                .font(.system(size: baseFontSize, weight: .bold, design: .monospaced))
+                .font(.system(size: baseFontSize, weight: .medium).monospacedDigit())
                 .foregroundColor(event.type.tagColor)
                 .lineLimit(1)
 
             // Details / Args
             if !event.details.isEmpty {
                 Text(event.details)
-                    .font(.system(size: max(8, baseFontSize - 0.5), design: .monospaced))
+                    .font(.system(size: max(9.5, baseFontSize - 0.5), design: .monospaced))
                     .foregroundColor(Color(white: 0.72))
                     .lineLimit(1)
             }
@@ -15746,8 +17140,8 @@ struct ContentView: View {
             // Raw Hex preview
             if !event.rawHex.isEmpty {
                 Text(event.rawHex)
-                    .font(.system(size: max(7.5, baseFontSize - 1.0), weight: .medium, design: .monospaced))
-                    .foregroundColor(Color(white: 0.38))
+                    .font(.system(size: max(9, baseFontSize - 1.0), weight: .medium, design: .monospaced))
+                    .foregroundColor(Color(white: 0.62))
                     .lineLimit(1)
             }
         }
@@ -15786,10 +17180,10 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "square.grid.4x3.fill")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
-                        Text("8X4 KEY GRID")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("8×4 Key Grid")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -15816,8 +17210,8 @@ struct ContentView: View {
                     engine.selectedIndices = Set(0..<32)
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }) {
-                    Text("SELECT ALL 32")
-                        .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                    Text("Select All 32")
+                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
                         .background(Color.white.opacity(0.12))
@@ -15830,8 +17224,8 @@ struct ContentView: View {
                     engine.selectedIndices.removeAll()
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }) {
-                    Text("DESELECT")
-                        .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                    Text("Deselect")
+                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
                         .background(Color.white.opacity(0.12))
@@ -15871,10 +17265,10 @@ struct ContentView: View {
                         HStack(spacing: 4) {
                             ForEach(0..<8, id: \.self) { c in
                                 let idx = r * 8 + c
-                                HardwareKeyCap(
+                                LiveLEDKeyCap(
+                                    cell: engine.ledDisplay.cell(idx),
                                     item: engine.controls[idx],
                                     isSelected: engine.selectedIndices.contains(idx) || engine.selectedIndex == idx,
-                                    color: ledColor(engine.controls[idx].currentLED),
                                     sectionBorder: engine.currentTheme.sectionOutline,
                                     onTap: {
                                         isEditingNameBox = false
@@ -15882,7 +17276,6 @@ struct ContentView: View {
                                         engine.handleKeyPressWithModifiers(index: idx, isShiftDown: isShift)
                                     }
                                 )
-                                .equatable()
                                 .contextMenu { controlContextMenu(for: idx) }
                             }
                         }
@@ -15891,7 +17284,7 @@ struct ContentView: View {
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
-            .background(Color(red: 0.08, green: 0.04, blue: 0.04).opacity(0.85))
+            .background(Color(white: 0.05).opacity(0.85))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(engine.currentTheme.sectionOutline.opacity(0.85), lineWidth: 1.2)
@@ -15908,10 +17301,10 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "rectangle.split.3x1.fill")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
-                        Text("1X8 KEY STRIP")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("1×8 Key Strip")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -15935,10 +17328,10 @@ struct ContentView: View {
             ScrollView([.horizontal], showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(32..<40, id: \.self) { idx in
-                        HardwareKeyCap(
+                        LiveLEDKeyCap(
+                            cell: engine.ledDisplay.cell(idx),
                             item: engine.controls[idx],
                             isSelected: engine.selectedIndices.contains(idx) || engine.selectedIndex == idx,
-                            color: ledColor(engine.controls[idx].currentLED),
                             sectionBorder: engine.currentTheme.sectionOutline,
                             onTap: {
                                 isEditingNameBox = false
@@ -15946,14 +17339,13 @@ struct ContentView: View {
                                 engine.handleKeyPressWithModifiers(index: idx, isShiftDown: isShift)
                             }
                         )
-                        .equatable()
                                 .contextMenu { controlContextMenu(for: idx) }
                     }
                 }
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
-            .background(Color(red: 0.08, green: 0.04, blue: 0.04).opacity(0.85))
+            .background(Color(white: 0.05).opacity(0.85))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(engine.currentTheme.sectionOutline.opacity(0.85), lineWidth: 1.2)
@@ -15971,10 +17363,10 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.vertical.3")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
-                        Text("8 VERTICAL FADERS")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("8 Vertical Faders")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -16001,8 +17393,8 @@ struct ContentView: View {
                     for idx in 49..<57 { engine.setControlLiveValue(index: idx, value: 0) }
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }) {
-                    Text("ZERO ALL (0)")
-                        .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                    Text("Zero All (0)")
+                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
                         .background(Color.white.opacity(0.12))
@@ -16015,8 +17407,8 @@ struct ContentView: View {
                     for idx in 49..<57 { engine.setControlLiveValue(index: idx, value: 64) }
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }) {
-                    Text("CENTER (64)")
-                        .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                    Text("Center (64)")
+                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
                         .background(Color.white.opacity(0.12))
@@ -16029,8 +17421,8 @@ struct ContentView: View {
                     for idx in 49..<57 { engine.setControlLiveValue(index: idx, value: 127) }
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }) {
-                    Text("FULL (127)")
-                        .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                    Text("Full (127)")
+                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
                         .background(Color.white.opacity(0.12))
@@ -16051,13 +17443,13 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 3) {
                         Image(systemName: "slider.vertical.3")
-                        Text(engine.vuMeterLEDsEnabled ? "VU: ON" : "VU: OFF")
+                        Text(engine.vuMeterLEDsEnabled ? "VU: On" : "VU: Off")
                     }
-                    .font(.system(size: 12.0 * scale, weight: .bold, design: .monospaced))
+                    .font(.system(size: 13 * scale, weight: .medium).monospacedDigit())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2.5)
                     .background(Color.black.opacity(0.5))
-                    .foregroundColor(engine.vuMeterLEDsEnabled ? Color(red: 0.22, green: 0.96, blue: 0.76) : Color(white: 0.6))
+                    .foregroundColor(engine.vuMeterLEDsEnabled ? Color.accentColor : Color(white: 0.6))
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
@@ -16094,10 +17486,10 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.horizontal.below.rectangle")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
-                        Text("4 HORIZONTAL FADERS")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("4 Horizontal Faders")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -16119,24 +17511,24 @@ struct ContentView: View {
             }
 
             HStack(spacing: 4) {
-                Button("ZERO ALL (0)") {
+                Button("Zero All (0)") {
                     for idx in 57..<61 { engine.setControlLiveValue(index: idx, value: 0) }
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2.5)
                 .background(Color.white.opacity(0.12))
                 .foregroundColor(.white)
                 .clipShape(RoundedRectangle(cornerRadius: 3.5))
 
-                Button("CENTER (64)") {
+                Button("Center (64)") {
                     for idx in 57..<61 { engine.setControlLiveValue(index: idx, value: 64) }
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2.5)
                 .background(Color.white.opacity(0.12))
@@ -16179,10 +17571,10 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "dial.low.fill")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
-                        Text("2X4 ROTARY KNOBS")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("2×4 Rotary Knobs")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -16204,24 +17596,24 @@ struct ContentView: View {
             }
 
             HStack(spacing: 4) {
-                Button("CENTER ALL (64)") {
+                Button("Center All (64)") {
                     for idx in 61..<69 { engine.setControlLiveValue(index: idx, value: 64) }
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2.5)
                 .background(Color.white.opacity(0.12))
                 .foregroundColor(.white)
                 .clipShape(RoundedRectangle(cornerRadius: 3.5))
 
-                Button("ZERO ALL (0)") {
+                Button("Zero All (0)") {
                     for idx in 61..<69 { engine.setControlLiveValue(index: idx, value: 0) }
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2.5)
                 .background(Color.white.opacity(0.12))
@@ -16267,10 +17659,10 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "circle.grid.3x3.fill")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
-                        Text("3X3 KEYPAD")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("3×3 Keypad")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -16291,27 +17683,29 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 5))
             }
 
-            // Mascot & Speech bubble
-            ZStack(alignment: .top) {
-                if engine.mascotSpeechVisible {
-                    Text(engine.mascotSpeech)
-                        .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(Color.black.opacity(0.85))
-                        .foregroundColor(engine.currentTheme.accentPrimary)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(engine.currentTheme.accentPrimary, lineWidth: 1))
-                        .offset(y: -14)
-                        .transition(.scale.combined(with: .opacity))
-                }
-
-                BitchBoyOfficialMascotView(auraColor: engine.currentTheme.accentPrimary) {
-                    engine.triggerMascotTap()
-                }
-                .scaleEffect(engine.mascotScale)
-                .animation(.spring(response: 0.25, dampingFraction: 0.5), value: engine.mascotScale)
+            // Mascot; the speech bubble is an overlay so it never changes layout size
+            BitchBoyOfficialMascotView(auraColor: engine.currentTheme.accentPrimary) {
+                engine.triggerMascotTap()
             }
+            .scaleEffect(engine.mascotScale)
+            .animation(.spring(response: 0.25, dampingFraction: 0.5), value: engine.mascotScale)
+            .overlay(alignment: .top) {
+                if engine.mascotSpeechVisible {
+                    Text(engine.mascotSpeech.displayTitle)
+                        .font(.system(size: 11 * scale, weight: .medium))
+                        .foregroundColor(Color(white: 0.95))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color(white: 0.16), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+                        .frame(maxWidth: 216)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: engine.mascotSpeechVisible)
             .frame(maxWidth: .infinity, alignment: .center)
 
             // 3x3 Grid
@@ -16320,10 +17714,10 @@ struct ContentView: View {
                     HStack(spacing: 4) {
                         ForEach(0..<3, id: \.self) { c in
                             let idx = 40 + r * 3 + c
-                            HardwareKeyCap(
+                            LiveLEDKeyCap(
+                                cell: engine.ledDisplay.cell(idx),
                                 item: engine.controls[idx],
                                 isSelected: engine.selectedIndices.contains(idx) || engine.selectedIndex == idx,
-                                color: ledColor(engine.controls[idx].currentLED),
                                 sectionBorder: engine.currentTheme.sectionOutline,
                                 onTap: {
                                     isEditingNameBox = false
@@ -16331,7 +17725,6 @@ struct ContentView: View {
                                     engine.handleKeyPressWithModifiers(index: idx, isShiftDown: isShift)
                                 }
                             )
-                            .equatable()
                                 .contextMenu { controlContextMenu(for: idx) }
                         }
                     }
@@ -16339,7 +17732,7 @@ struct ContentView: View {
             }
             .padding(6)
             .frame(maxWidth: .infinity, alignment: .center)
-            .background(Color(red: 0.08, green: 0.04, blue: 0.04).opacity(0.8))
+            .background(Color(white: 0.05).opacity(0.8))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(engine.currentTheme.sectionOutline.opacity(0.85), lineWidth: 1.2)
@@ -16356,10 +17749,10 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "paintpalette.fill")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
-                        Text("COLOR PICKER // HUD")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("Color Picker · HUD")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -16400,15 +17793,15 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "switch.2")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(engine.hardwareMIDISendEnabled ? engine.currentTheme.accentPrimary : Color(red: 0.98, green: 0.38, blue: 0.38))
-                        Text("HARDWARE MIDI & MUTE // I/O")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(engine.hardwareMIDISendEnabled ? engine.currentTheme.accentPrimary : Color.red)
+                        Text("Hardware MIDI & Mute · I/o")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                         Circle()
-                            .fill(engine.hardwareMIDISendEnabled ? Color(red: 0.22, green: 0.96, blue: 0.65) : Color(red: 0.98, green: 0.38, blue: 0.38))
+                            .fill(engine.hardwareMIDISendEnabled ? Color.accentColor : Color.red)
                             .frame(width: 5, height: 5)
                     }
                     .contentShape(Rectangle())
@@ -16434,14 +17827,14 @@ struct ContentView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 5) {
                                     Image(systemName: engine.hardwareMIDISendEnabled ? "cable.connector" : "cable.connector.slash")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundColor(engine.hardwareMIDISendEnabled ? Color(red: 0.22, green: 0.96, blue: 0.65) : Color(red: 0.98, green: 0.38, blue: 0.38))
-                                    Text("MASTER MIDI OUTPUT")
-                                        .font(.system(size: 12 * scale, weight: .bold, design: .default))
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(engine.hardwareMIDISendEnabled ? Color.accentColor : Color.red)
+                                    Text("Master MIDI Output")
+                                        .font(.system(size: 13 * scale, weight: .semibold, design: .default))
                                         .foregroundColor(.white)
                                 }
                                 Text(engine.hardwareMIDISendEnabled ? "Hardware sends MIDI to DAW & OS" : "MUTED: Keys trigger Hotkeys ONLY with zero MIDI conflicts")
-                                    .font(.system(size: 10 * scale, weight: .regular, design: .default))
+                                    .font(.system(size: 12 * scale, weight: .regular, design: .default))
                                     .foregroundColor(Color(white: 0.70))
                             }
                             Spacer()
@@ -16463,41 +17856,41 @@ struct ContentView: View {
                     .padding(8)
                     .background(
                         engine.hardwareMIDISendEnabled
-                            ? Color(red: 0.08, green: 0.22, blue: 0.16).opacity(0.85)
-                            : Color(red: 0.28, green: 0.08, blue: 0.10).opacity(0.85)
+                            ? Color(white: 0.19).opacity(0.85)
+                            : Color(white: 0.12).opacity(0.85)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                     .overlay(
                         RoundedRectangle(cornerRadius: 7)
                             .stroke(
                                 engine.hardwareMIDISendEnabled
-                                    ? Color(red: 0.22, green: 0.96, blue: 0.65).opacity(0.5)
-                                    : Color(red: 0.98, green: 0.38, blue: 0.38).opacity(0.5),
+                                    ? Color.accentColor.opacity(0.5)
+                                    : Color.red.opacity(0.5),
                                 lineWidth: 1.2
                             )
                     )
 
                     // QUICK SCENARIO PROFILES
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("QUICK WORKFLOW PROFILES")
-                            .font(.system(size: 10.5 * scale, weight: .bold, design: .default))
+                        Text("Quick Workflow Profiles")
+                            .font(.system(size: 12 * scale, weight: .semibold, design: .default))
                             .foregroundColor(engine.currentTheme.headerText.opacity(0.85))
 
                         Button(action: { engine.unmuteAllInputs() }) {
                             HStack(spacing: 5) {
                                 Image(systemName: "speaker.wave.3.fill")
-                                    .font(.system(size: 10, weight: .bold))
-                                Text("UNMUTE ALL INPUTS // RESTORE")
-                                    .font(.system(size: 10 * scale, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("Unmute All Inputs · Restore")
+                                    .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
-                            .background(Color(red: 0.12, green: 0.35, blue: 0.22))
-                            .foregroundColor(Color(red: 0.40, green: 1.0, blue: 0.70))
+                            .background(Color.green)
+                            .foregroundColor(Color.accentColor)
                             .clipShape(RoundedRectangle(cornerRadius: 4.5))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 4.5)
-                                    .stroke(Color(red: 0.40, green: 1.0, blue: 0.70).opacity(0.6), lineWidth: 1)
+                                    .stroke(Color.accentColor.opacity(0.6), lineWidth: 1)
                             )
                         }
                         .buttonStyle(.plain)
@@ -16507,9 +17900,9 @@ struct ContentView: View {
                             Button(action: { engine.applyProfileHotkeysOnly() }) {
                                 HStack(spacing: 4) {
                                     Image(systemName: "keyboard.fill")
-                                        .font(.system(size: 9.5))
-                                    Text("HOTKEYS ONLY")
-                                        .font(.system(size: 10 * scale, weight: .semibold, design: .default))
+                                        .font(.system(size: 12))
+                                    Text("Hotkeys Only")
+                                        .font(.system(size: 12 * scale, weight: .semibold, design: .default))
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 5)
@@ -16523,9 +17916,9 @@ struct ContentView: View {
                             Button(action: { engine.applyProfileDAWMIDIOnly() }) {
                                 HStack(spacing: 4) {
                                     Image(systemName: "pianokeys")
-                                        .font(.system(size: 9.5))
-                                    Text("DAW MIDI ONLY")
-                                        .font(.system(size: 10 * scale, weight: .semibold, design: .default))
+                                        .font(.system(size: 12))
+                                    Text("DAW MIDI Only")
+                                        .font(.system(size: 12 * scale, weight: .semibold, design: .default))
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 5)
@@ -16539,14 +17932,14 @@ struct ContentView: View {
                             Button(action: { engine.applyProfileHybrid() }) {
                                 HStack(spacing: 4) {
                                     Image(systemName: "slider.horizontal.2.square")
-                                        .font(.system(size: 9.5))
-                                    Text("HYBRID STUDIO")
-                                        .font(.system(size: 10 * scale, weight: .semibold, design: .default))
+                                        .font(.system(size: 12))
+                                    Text("Hybrid Studio")
+                                        .font(.system(size: 12 * scale, weight: .semibold, design: .default))
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 5)
                                 .background(Color.white.opacity(0.08))
-                                .foregroundColor(Color(red: 0.22, green: 0.96, blue: 0.76))
+                                .foregroundColor(Color.accentColor)
                                 .clipShape(RoundedRectangle(cornerRadius: 4.5))
                             }
                             .buttonStyle(.plain)
@@ -16555,14 +17948,14 @@ struct ContentView: View {
                             Button(action: { engine.applyProfilePanicMute() }) {
                                 HStack(spacing: 4) {
                                     Image(systemName: "speaker.slash.fill")
-                                        .font(.system(size: 9.5))
-                                    Text("PANIC MUTE ALL")
-                                        .font(.system(size: 10 * scale, weight: .semibold, design: .default))
+                                        .font(.system(size: 12))
+                                    Text("Panic Mute All")
+                                        .font(.system(size: 12 * scale, weight: .semibold, design: .default))
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 5)
                                 .background(Color.red.opacity(0.20))
-                                .foregroundColor(Color(red: 0.98, green: 0.45, blue: 0.45))
+                                .foregroundColor(Color.red)
                                 .clipShape(RoundedRectangle(cornerRadius: 4.5))
                             }
                             .buttonStyle(.plain)
@@ -16572,8 +17965,8 @@ struct ContentView: View {
 
                     // SECTION ISOLATION SWITCHES
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("PER-SECTION MIDI ROUTING SWITCHES")
-                            .font(.system(size: 10.5 * scale, weight: .bold, design: .default))
+                        Text("Per-Section MIDI Routing Switches")
+                            .font(.system(size: 12 * scale, weight: .semibold, design: .default))
                             .foregroundColor(engine.currentTheme.headerText.opacity(0.85))
 
                         VStack(spacing: 3) {
@@ -16592,7 +17985,7 @@ struct ContentView: View {
                             )
 
                             sectionToggleRow(
-                                title: "VERTICAL FADERS (8-CH)",
+                                title: "Vertical Faders (8-CH)",
                                 subtitle: "CC 0-7",
                                 icon: "slider.vertical.3",
                                 isOn: Binding(
@@ -16606,7 +17999,7 @@ struct ContentView: View {
                             )
 
                             sectionToggleRow(
-                                title: "HORIZONTAL CROSSFADERS (4-CH)",
+                                title: "Horizontal Crossfaders (4-CH)",
                                 subtitle: "CC 8-11",
                                 icon: "slider.horizontal.below.rectangle",
                                 isOn: Binding(
@@ -16620,7 +18013,7 @@ struct ContentView: View {
                             )
 
                             sectionToggleRow(
-                                title: "ROTARY KNOBS (8 ENCODERS)",
+                                title: "Rotary Knobs (8 Encoders)",
                                 subtitle: "CC 20-27",
                                 icon: "dial.low.fill",
                                 isOn: Binding(
@@ -16634,7 +18027,7 @@ struct ContentView: View {
                             )
 
                             sectionToggleRow(
-                                title: "MACRO KEY STRIP",
+                                title: "Macro Key Strip",
                                 subtitle: "Notes 33-40",
                                 icon: "rectangle.split.3x1.fill",
                                 isOn: Binding(
@@ -16668,13 +18061,13 @@ struct ContentView: View {
 
                     // PROTOCOL & ENGINE BROADCAST SWITCHES
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("PROTOCOL & ENGINE BROADCAST")
-                            .font(.system(size: 10 * scale, weight: .heavy, design: .monospaced))
+                        Text("Protocol & Engine Broadcast")
+                            .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText.opacity(0.85))
 
                         VStack(spacing: 3) {
                             sectionToggleRow(
-                                title: "HARDWARE INPUT INGESTION",
+                                title: "Hardware Input Ingestion",
                                 subtitle: "Accepts & processes incoming MIDI messages",
                                 icon: "arrow.down.right.and.arrow.up.left",
                                 isOn: Binding(
@@ -16688,7 +18081,7 @@ struct ContentView: View {
                             )
 
                             sectionToggleRow(
-                                title: "HARDWARE LED FEEDBACK SYNC",
+                                title: "Hardware LED Feedback Sync",
                                 subtitle: "Sends color velocities back to hardware LEDs",
                                 icon: "lightbulb.fill",
                                 isOn: Binding(
@@ -16702,7 +18095,7 @@ struct ContentView: View {
                             )
 
                             sectionToggleRow(
-                                title: "OS KEYBOARD SHORTCUTS / MACROS",
+                                title: "OS Keyboard Shortcuts / Macros",
                                 subtitle: "Executes QWERTY keybinds on button press",
                                 icon: "command.square.fill",
                                 isOn: Binding(
@@ -16716,7 +18109,7 @@ struct ContentView: View {
                             )
 
                             sectionToggleRow(
-                                title: "NETWORK OSC TRANSMISSION",
+                                title: "Network OSC Transmission",
                                 subtitle: "Broadcasts OSC commands to QLab / DAWs",
                                 icon: "antenna.radiowaves.left.and.right",
                                 isOn: $engine.oscSendEnabled,
@@ -16724,7 +18117,7 @@ struct ContentView: View {
                             )
 
                             sectionToggleRow(
-                                title: "STUDIO UI AUDIO CLICKS",
+                                title: "Studio UI Audio Clicks",
                                 subtitle: "Mechanical feedback sound effects",
                                 icon: "speaker.wave.2.fill",
                                 isOn: $engine.uiClickSoundEnabled,
@@ -16739,12 +18132,12 @@ struct ContentView: View {
                     // REAL-TIME PACKET COUNTERS
                     HStack(spacing: 6) {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("ROUTED")
-                                .font(.system(size: 8.5 * scale, weight: .heavy, design: .monospaced))
-                                .foregroundColor(Color(white: 0.6))
+                            Text("Routed")
+                                .font(.system(size: 10 * scale, weight: .semibold).monospacedDigit())
+                                .foregroundColor(Color(white: 0.74))
                             Text("\(engine.routedMIDIPacketsCount)")
-                                .font(.system(size: 13 * scale, weight: .heavy, design: .monospaced))
-                                .foregroundColor(Color(red: 0.22, green: 0.96, blue: 0.65))
+                                .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
+                                .foregroundColor(Color.accentColor)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(6)
@@ -16752,12 +18145,12 @@ struct ContentView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 4.5))
 
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("MUTED / BLOCKED")
-                                .font(.system(size: 8.5 * scale, weight: .heavy, design: .monospaced))
-                                .foregroundColor(Color(white: 0.6))
+                            Text("Muted / Blocked")
+                                .font(.system(size: 10 * scale, weight: .semibold).monospacedDigit())
+                                .foregroundColor(Color(white: 0.74))
                             Text("\(engine.blockedMIDIPacketsCount)")
-                                .font(.system(size: 13 * scale, weight: .heavy, design: .monospaced))
-                                .foregroundColor(Color(red: 0.98, green: 0.45, blue: 0.45))
+                                .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
+                                .foregroundColor(Color.red)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(6)
@@ -16770,7 +18163,7 @@ struct ContentView: View {
                             SoundEffect.knobTick.play(with: engine.soundPack)
                         }) {
                             Image(systemName: "arrow.counterclockwise")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .padding(8)
                                 .background(Color.white.opacity(0.08))
                                 .foregroundColor(.white)
@@ -16790,17 +18183,17 @@ struct ContentView: View {
     private func sectionToggleRow(title: String, subtitle: String, icon: String, isOn: Binding<Bool>, scale: CGFloat) -> some View {
         HStack(spacing: 6) {
             Image(systemName: icon)
-                .font(.system(size: 11 * scale, weight: .bold))
+                .font(.system(size: 12 * scale, weight: .semibold))
                 .foregroundColor(isOn.wrappedValue ? engine.currentTheme.accentPrimary : Color.white.opacity(0.35))
                 .frame(width: 16)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 10.5 * scale, weight: .semibold, design: .default))
+                    .font(.system(size: 12 * scale, weight: .semibold, design: .default))
                     .foregroundColor(isOn.wrappedValue ? .white : Color.white.opacity(0.55))
                 Text(subtitle)
-                    .font(.system(size: 9.5 * scale, weight: .regular, design: .default))
-                    .foregroundColor(Color.white.opacity(0.40))
+                    .font(.system(size: 11 * scale, weight: .regular, design: .default))
+                    .foregroundColor(Color.white.opacity(0.60))
             }
 
             Spacer(minLength: 4)
@@ -16833,12 +18226,11 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "memorychip.fill")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(activeSlotColor)
-                            .shadow(color: activeSlotColor.opacity(0.8), radius: 4)
 
-                        Text("MEMORY SLOTS")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("Memory Slots")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -16868,12 +18260,12 @@ struct ContentView: View {
                     activeMemoryBank = 0
                     SoundEffect.knobTick.play(with: engine.soundPack)
                 }) {
-                    Text("BANK A–D")
-                        .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                    Text("Bank A–d")
+                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 3.5 * scale)
                         .background(activeMemoryBank == 0 ? engine.currentTheme.accentPrimary : Color.white.opacity(0.08))
-                        .foregroundColor(activeMemoryBank == 0 ? .black : Color(white: 0.75))
+                        .foregroundColor(activeMemoryBank == 0 ? .white : Color(white: 0.75))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
@@ -16883,12 +18275,12 @@ struct ContentView: View {
                         activeMemoryBank = 1
                         SoundEffect.knobTick.play(with: engine.soundPack)
                     }) {
-                        Text("BANK E–H")
-                            .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                        Text("Bank E–h")
+                            .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 3.5 * scale)
                             .background(activeMemoryBank == 1 ? engine.currentTheme.accentPrimary : Color.white.opacity(0.08))
-                            .foregroundColor(activeMemoryBank == 1 ? .black : Color(white: 0.75))
+                            .foregroundColor(activeMemoryBank == 1 ? .white : Color(white: 0.75))
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                     }
                     .buttonStyle(.plain)
@@ -16914,8 +18306,8 @@ struct ContentView: View {
                     }) {
                         VStack(alignment: .leading, spacing: 3 * scale) {
                             HStack(spacing: 4 * scale) {
-                                Text("SLOT \(slotLetters[idx % 8])")
-                                    .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                                Text("Slot \(slotLetters[idx % 8])")
+                                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                                     .padding(.horizontal, 4.5 * scale)
                                     .padding(.vertical, 1.5 * scale)
                                     .background(isSelected ? slotAccent : Color.white.opacity(0.12))
@@ -16923,7 +18315,7 @@ struct ContentView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 3))
 
                                 Image(systemName: slot.iconName)
-                                    .font(.system(size: 13.5 * scale, weight: .bold))
+                                    .font(.system(size: 13 * scale, weight: .semibold))
                                     .foregroundColor(isSelected ? .white : slotAccent)
 
                                 Spacer(minLength: 0)
@@ -16931,23 +18323,22 @@ struct ContentView: View {
                                 Circle()
                                     .fill(isSelected ? Color.green : slotAccent.opacity(0.45))
                                     .frame(width: 6 * scale, height: 6 * scale)
-                                    .shadow(color: isSelected ? Color.green : .clear, radius: 3)
                             }
 
                             Text(shortTitle.isEmpty ? slot.name : shortTitle)
-                                .font(.system(size: 12.5 * scale, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                                 .foregroundColor(isSelected ? .white : Color(white: 0.85))
                                 .lineLimit(1)
 
                             HStack(spacing: 4 * scale) {
                                 Text("\(litCount) LED")
-                                    .font(.system(size: 11.0 * scale, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
                                     .foregroundColor(isSelected ? slotAccent : Color(white: 0.55))
                                 Text("•")
-                                    .font(.system(size: 11.0 * scale, weight: .bold))
-                                    .foregroundColor(Color(white: 0.4))
-                                Text("\(macroCount) ACT")
-                                    .font(.system(size: 11.0 * scale, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 12 * scale, weight: .semibold))
+                                    .foregroundColor(Color(white: 0.62))
+                                Text("\(macroCount) Act")
+                                    .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
                                     .foregroundColor(macroCount > 0 ? Color.yellow.opacity(0.9) : Color(white: 0.55))
                                 Spacer(minLength: 0)
                             }
@@ -16962,7 +18353,6 @@ struct ContentView: View {
                             RoundedRectangle(cornerRadius: 7)
                                 .stroke(isSelected ? slotAccent : Color.white.opacity(0.14), lineWidth: isSelected ? 1.5 : 0.8)
                         )
-                        .shadow(color: isSelected ? slotAccent.opacity(0.45) : .clear, radius: 5)
                     }
                     .buttonStyle(.plain)
                 }
@@ -16996,13 +18386,15 @@ struct ContentView: View {
                             }
                         } label: {
                             Image(systemName: engine.slots[activeIdx].iconName)
-                                .font(.system(size: 14.0, weight: .bold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundColor(activeSlotColor)
                                 .frame(width: 20, height: 20)
                                 .background(Color.white.opacity(0.08))
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                         }
-                        .menuStyle(.borderlessButton)
+                        .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                         .frame(width: 22)
 
                         // Click-to-edit Slot Name to ensure keystrokes never get trapped
@@ -17023,7 +18415,7 @@ struct ContentView: View {
                                     }
                                 )
                                 .textFieldStyle(.plain)
-                                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                                 .foregroundColor(.white)
 
                                 Button(action: {
@@ -17031,7 +18423,7 @@ struct ContentView: View {
                                     NSApp.keyWindow?.makeFirstResponder(nil)
                                 }) {
                                     Image(systemName: "checkmark.circle.fill")
-                                        .font(.system(size: 11, weight: .bold))
+                                        .font(.system(size: 12, weight: .semibold))
                                         .foregroundColor(activeSlotColor)
                                 }
                                 .buttonStyle(.plain)
@@ -17047,12 +18439,12 @@ struct ContentView: View {
                             }) {
                                 HStack(spacing: 4) {
                                     Text(engine.slots[activeIdx].name)
-                                        .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                                         .foregroundColor(.white)
                                         .lineLimit(1)
                                     Image(systemName: "pencil")
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundColor(Color.white.opacity(0.40))
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(Color.white.opacity(0.60))
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.horizontal, 6)
@@ -17072,7 +18464,7 @@ struct ContentView: View {
                             }
                         }) {
                             Image(systemName: showSlotCustomizer ? "paintpalette.fill" : "paintpalette")
-                                .font(.system(size: 13.5, weight: .bold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(showSlotCustomizer ? .black : activeSlotColor)
                                 .frame(width: 20, height: 20)
                                 .background(showSlotCustomizer ? activeSlotColor : Color.white.opacity(0.08))
@@ -17083,8 +18475,8 @@ struct ContentView: View {
 
                     if showSlotCustomizer {
                         HStack(spacing: 4) {
-                            Text("COLOR: \(BitchBoyHardwareColor.formattedLabel(for: engine.slots[activeIdx].accentVelocity))")
-                                .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                            Text("Color: \(BitchBoyHardwareColor.formattedLabel(for: engine.slots[activeIdx].accentVelocity))")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundColor(activeSlotColor)
                             Spacer(minLength: 0)
                         }
@@ -17098,7 +18490,6 @@ struct ContentView: View {
                                         Circle()
                                             .stroke(Color.white, lineWidth: engine.slots[activeIdx].accentVelocity == vel ? 1.8 : 0)
                                     )
-                                    .shadow(color: engine.slots[activeIdx].accentVelocity == vel ? ledColor(vel) : .clear, radius: 3)
                                     .onTapGesture {
                                         engine.slots[activeIdx].accentVelocity = vel
                                         engine.saveCurrentSlot()
@@ -17106,10 +18497,10 @@ struct ContentView: View {
                                     }
                             }
                             Spacer()
-                            Button("SYNC 49 LEDS") {
+                            Button("Sync 49 LEDs") {
                                 engine.setZoneLEDs(range: 0..<49, velocity: engine.slots[activeIdx].accentVelocity)
                             }
-                            .font(.system(size: 11.0, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
                             .background(activeSlotColor.opacity(0.25))
@@ -17130,17 +18521,17 @@ struct ContentView: View {
                 Button(action: {
                     engine.saveCurrentSlot()
                     SoundEffect.presetSwitch.play(with: engine.soundPack)
-                    engine.log("💾 Saved \(engine.slots[activeIdx].name) to internal memory.")
+                    engine.log("Saved \(engine.slots[activeIdx].name) to internal memory.")
                 }) {
                     HStack(spacing: 2) {
                         Image(systemName: "externaldrive.fill.badge.checkmark")
-                        Text("SAVE")
+                        Text("Save")
                     }
-                    .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4.5)
-                    .background(Color(red: 0.12, green: 0.46, blue: 0.36))
-                    .foregroundColor(Color(red: 0.35, green: 0.98, blue: 0.78))
+                    .background(Color.accentColor)
+                    .foregroundColor(Color.accentColor)
                     .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
                 .buttonStyle(.plain)
@@ -17156,9 +18547,9 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 2) {
                         Image(systemName: "doc.on.doc.fill")
-                            .font(.system(size: 12.0))
-                        Text("CLONE")
-                            .font(.system(size: 11.0, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 13))
+                        Text("Clone")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
@@ -17175,9 +18566,9 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 2) {
                         Image(systemName: "arrow.up.doc.fill")
-                        Text("EXP")
+                        Text("Exp")
                     }
-                    .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4.5)
                     .background(Color.white.opacity(0.1))
@@ -17192,9 +18583,9 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 2) {
                         Image(systemName: "arrow.down.doc.fill")
-                        Text("IMP")
+                        Text("Imp")
                     }
-                    .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4.5)
                     .background(Color.white.opacity(0.1))
@@ -17207,11 +18598,11 @@ struct ContentView: View {
                     engine.resetCurrentSlotToDefault()
                 }) {
                     Image(systemName: "arrow.counterclockwise")
-                        .font(.system(size: 12.5, weight: .heavy))
+                        .font(.system(size: 13, weight: .semibold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 4.5)
-                        .background(Color(red: 0.48, green: 0.16, blue: 0.16))
-                        .foregroundColor(Color(red: 1.0, green: 0.65, blue: 0.65))
+                        .background(Color.red)
+                        .foregroundColor(Color(white: 0.92))
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
                 .buttonStyle(.plain)
@@ -17243,11 +18634,11 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "wand.and.stars")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
 
-                        Text("CUSTOM FX")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("Custom FX")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -17255,7 +18646,6 @@ struct ContentView: View {
                         Circle()
                             .fill(engine.isPlayingCustomFX ? Color.green : Color(white: 0.4))
                             .frame(width: 5, height: 5)
-                            .shadow(color: engine.isPlayingCustomFX ? Color.green : .clear, radius: 2)
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -17274,15 +18664,15 @@ struct ContentView: View {
 
             // 3-Tab Switcher: Frame Sequencer / Procedural Wave Synth / Saved Shows
             HStack(spacing: 4) {
-                wingTabButton(title: "SEQUENCER", active: engine.rightWingTab == "SEQUENCER", scale: scale) {
+                wingTabButton(title: "Sequencer", active: engine.rightWingTab == "SEQUENCER", scale: scale) {
                     engine.editingCustomFX.isProcedural = false
                     engine.rightWingTab = "SEQUENCER"
                 }
-                wingTabButton(title: "WAVE SYNTH", active: engine.rightWingTab == "WAVESYNTH", scale: scale) {
+                wingTabButton(title: "Wave Synth", active: engine.rightWingTab == "WAVESYNTH", scale: scale) {
                     engine.editingCustomFX.isProcedural = true
                     engine.rightWingTab = "WAVESYNTH"
                 }
-                wingTabButton(title: "MY SHOWS (\(engine.customEffects.count))", active: engine.rightWingTab == "LIBRARY", scale: scale) {
+                wingTabButton(title: "My Shows (\(engine.customEffects.count))", active: engine.rightWingTab == "LIBRARY", scale: scale) {
                     engine.rightWingTab = "LIBRARY"
                 }
             }
@@ -17319,14 +18709,14 @@ struct ContentView: View {
                             isEditingShowName = false
                             NSApp.keyWindow?.makeFirstResponder(nil)
                         })
-                        .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         Button(action: {
                             isEditingShowName = false
                             NSApp.keyWindow?.makeFirstResponder(nil)
                         }) {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 11, weight: .bold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(engine.currentTheme.accentPrimary)
                         }
                         .buttonStyle(.plain)
@@ -17343,10 +18733,10 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 5) {
                             Image(systemName: "pencil")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundColor(Color.white.opacity(0.45))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Color.white.opacity(0.62))
                             Text(engine.editingCustomFX.name.trimmingCharacters(in: .whitespaces).isEmpty ? "Click to Name Show..." : engine.editingCustomFX.name)
-                                .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                                .font(.system(size: 13, weight: .medium).monospacedDigit())
                                 .foregroundColor(engine.editingCustomFX.name.trimmingCharacters(in: .whitespaces).isEmpty ? Color.white.opacity(0.40) : Color.white)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
@@ -17372,9 +18762,9 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 3) {
                         Image(systemName: engine.isPlayingCustomFX ? "stop.fill" : "play.fill")
-                        Text(engine.isPlayingCustomFX ? "STOP" : "PLAY")
+                        Text(engine.isPlayingCustomFX ? "Stop" : "Play")
                     }
-                    .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .background(engine.isPlayingCustomFX ? Color.red : engine.currentTheme.accentPrimary)
@@ -17387,12 +18777,12 @@ struct ContentView: View {
                 Button(action: {
                     engine.saveEditingCustomFXToLibrary()
                 }) {
-                    Text("💾 SAVE")
-                        .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                    Text("Save")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 7)
                         .padding(.vertical, 5)
-                        .background(Color(red: 0.16, green: 0.45, blue: 0.34))
-                        .foregroundColor(Color(red: 0.4, green: 0.98, blue: 0.78))
+                        .background(Color.accentColor)
+                        .foregroundColor(Color.accentColor)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
                 .buttonStyle(.plain)
@@ -17408,13 +18798,13 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 3) {
                         Image(systemName: isCurrentConnectFX ? "bolt.circle.fill" : "bolt.fill")
-                        Text(isCurrentConnectFX ? "ON-CONNECT FX" : "SET AS ON-CONNECT")
+                        Text(isCurrentConnectFX ? "On-Connect FX" : "Set as On-Connect")
                     }
-                    .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4.5)
-                    .background(isCurrentConnectFX ? Color(red: 0.96, green: 0.76, blue: 0.18) : Color.white.opacity(0.12))
-                    .foregroundColor(isCurrentConnectFX ? .black : Color(red: 0.96, green: 0.78, blue: 0.25))
+                    .background(isCurrentConnectFX ? Color.yellow : Color.white.opacity(0.12))
+                    .foregroundColor(isCurrentConnectFX ? .black : Color.yellow)
                     .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
                 .buttonStyle(.plain)
@@ -17425,12 +18815,12 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 4) {
                         Image(systemName: engine.paintOnMainChassis ? "paintbrush.pointed.fill" : "paintbrush")
-                        Text(engine.paintOnMainChassis ? "PAINTING: ON" : "PAINT ON 49 KEYS")
+                        Text(engine.paintOnMainChassis ? "Painting: On" : "Paint on 49 Keys")
                     }
-                    .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4.5)
-                    .background(engine.paintOnMainChassis ? Color(red: 0.95, green: 0.50, blue: 0.15) : Color.white.opacity(0.08))
+                    .background(engine.paintOnMainChassis ? Color.orange : Color.white.opacity(0.08))
                     .foregroundColor(engine.paintOnMainChassis ? .black : engine.currentTheme.accentPrimary)
                     .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
@@ -17441,18 +18831,18 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     let safeFrame = min(max(0, engine.editingFrameIndex), max(0, engine.editingCustomFX.frames.count - 1))
-                    Text("FRAME \(safeFrame + 1)/\(engine.editingCustomFX.frames.count) CANVAS (CLICK TO PAINT)")
-                        .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
-                        .foregroundColor(Color(white: 0.65))
+                    Text("Frame \(safeFrame + 1)/\(engine.editingCustomFX.frames.count) Canvas (Click to Paint)")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundColor(Color(white: 0.76))
                     Spacer()
                     HStack(spacing: 3) {
-                        Text("BRUSH: \(BitchBoyHardwareColor.formattedLabel(for: engine.customBrushVelocity))")
-                            .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                        Text("Brush: \(BitchBoyHardwareColor.formattedLabel(for: engine.customBrushVelocity))")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(ledColor(engine.customBrushVelocity))
                         HStack(spacing: 1.5) {
                             Text("V:")
-                                .font(.system(size: 11.0, weight: .bold, design: .monospaced))
-                                .foregroundColor(Color(white: 0.5))
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                .foregroundColor(Color(white: 0.66))
                             TextField("78", text: Binding(
                                 get: { String(engine.customBrushVelocity) },
                                 set: { val in
@@ -17461,7 +18851,7 @@ struct ContentView: View {
                                     }
                                 }
                             ))
-                            .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .textFieldStyle(.plain)
                             .multilineTextAlignment(.center)
                             .frame(width: 24, height: 13)
@@ -17499,8 +18889,8 @@ struct ContentView: View {
                     // Mini 3x3 Keypad
                     VStack(spacing: 2) {
                         Text("3x3")
-                            .font(.system(size: 11.0, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color(white: 0.5))
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundColor(Color(white: 0.66))
                         ForEach(0..<3, id: \.self) { r in
                             HStack(spacing: 2) {
                                 ForEach(0..<3, id: \.self) { c in
@@ -17521,8 +18911,8 @@ struct ContentView: View {
 
             // 13 Authentic BitchBoy Hardware Color Swatches
             VStack(alignment: .leading, spacing: 3) {
-                Text("AUTHENTIC HARDWARE COLOR PALETTE")
-                    .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                Text("Authentic Hardware Color Palette")
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
 
                 let swatches: [(String, UInt8)] = [
@@ -17541,7 +18931,7 @@ struct ContentView: View {
                                     .fill(item.1 == 0 ? Color(white: 0.35) : ledColor(item.1))
                                     .frame(width: 7, height: 7)
                                 Text(item.0)
-                                    .font(.system(size: 13.5, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
@@ -17558,31 +18948,31 @@ struct ContentView: View {
             // Keyframe Timeline Strip
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text("TIMELINE FRAMES")
-                        .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                    Text("Timeline Frames")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.headerText)
                     Spacer()
-                    Button("+ ADD") { engine.addCustomFXFrame() }
-                        .buttonStyle(.plain).font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    Button("+ Add") { engine.addCustomFXFrame() }
+                        .buttonStyle(.plain).font(.system(size: 12, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 5).padding(.vertical, 2).background(engine.currentTheme.accentPrimary.opacity(0.25)).foregroundColor(engine.currentTheme.accentPrimary).clipShape(RoundedRectangle(cornerRadius: 3))
-                    Button("📋 DUP") { engine.duplicateCustomFXFrame() }
-                        .buttonStyle(.plain).font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    Button("Dup") { engine.duplicateCustomFXFrame() }
+                        .buttonStyle(.plain).font(.system(size: 12, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 5).padding(.vertical, 2).background(Color.white.opacity(0.12)).foregroundColor(.white).clipShape(RoundedRectangle(cornerRadius: 3))
-                    Button("📋 COPY") { engine.copyCurrentFXFrame() }
-                        .buttonStyle(.plain).font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    Button("Copy") { engine.copyCurrentFXFrame() }
+                        .buttonStyle(.plain).font(.system(size: 12, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 5).padding(.vertical, 2).background(Color.white.opacity(0.12)).foregroundColor(.white).clipShape(RoundedRectangle(cornerRadius: 3))
                         .help("Copy current frame LEDs")
-                    Button("📥 PASTE") { engine.pasteFXFrame() }
-                        .buttonStyle(.plain).font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    Button("Paste") { engine.pasteFXFrame() }
+                        .buttonStyle(.plain).font(.system(size: 12, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 5).padding(.vertical, 2)
                         .background(engine.hasCopiedFXFrame ? engine.currentTheme.accentPrimary.opacity(0.25) : Color.white.opacity(0.05))
                         .foregroundColor(engine.hasCopiedFXFrame ? engine.currentTheme.accentPrimary : Color.white.opacity(0.3))
                         .clipShape(RoundedRectangle(cornerRadius: 3))
                         .disabled(!engine.hasCopiedFXFrame)
                         .help("Paste copied frame LEDs")
-                    Button("🗑️ DEL") { engine.deleteCustomFXFrame() }
-                        .buttonStyle(.plain).font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 5).padding(.vertical, 2).background(Color.red.opacity(0.25)).foregroundColor(Color(red: 1, green: 0.5, blue: 0.5)).clipShape(RoundedRectangle(cornerRadius: 3))
+                    Button("Del") { engine.deleteCustomFXFrame() }
+                        .buttonStyle(.plain).font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .padding(.horizontal, 5).padding(.vertical, 2).background(Color.red.opacity(0.25)).foregroundColor(Color.red).clipShape(RoundedRectangle(cornerRadius: 3))
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -17594,11 +18984,11 @@ struct ContentView: View {
                                 engine.previewCurrentCustomFrameOnHardware()
                             }) {
                                 Text("F\(fIdx + 1)")
-                                    .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 4)
                                     .background(isCur ? engine.currentTheme.accentPrimary : Color.black.opacity(0.5))
-                                    .foregroundColor(isCur ? .black : .white)
+                                    .foregroundColor(isCur ? .white : .white)
                                     .clipShape(RoundedRectangle(cornerRadius: 4))
                             }
                             .buttonStyle(.plain)
@@ -17609,8 +18999,8 @@ struct ContentView: View {
 
             // 1-Click Pattern Shifters & Frame Tools
             VStack(alignment: .leading, spacing: 3) {
-                Text("PATTERN SHIFTERS & GENERATORS")
-                    .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                Text("Pattern Shifters & Generators")
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
 
                 HStack(spacing: 3) {
@@ -17618,22 +19008,22 @@ struct ContentView: View {
                     miniToolBtn("R ▶") { engine.shiftCurrentFrame(dx: 1, dy: 0) }
                     miniToolBtn("▲ U") { engine.shiftCurrentFrame(dx: 0, dy: -1) }
                     miniToolBtn("▼ D") { engine.shiftCurrentFrame(dx: 0, dy: 1) }
-                    miniToolBtn("🪞 MIR") { engine.mirrorCurrentFrameHorizontal() }
+                    miniToolBtn("Mir") { engine.mirrorCurrentFrameHorizontal() }
                 }
                 HStack(spacing: 3) {
-                    miniToolBtn("🌈 WAVE") { engine.applyRainbowToCurrentFrame() }
-                    miniToolBtn("🎲 SPARK") { engine.randomizeCurrentFrameSparks() }
-                    miniToolBtn("🔄 INV") { engine.invertCurrentFrame() }
-                    miniToolBtn("⬛ FILL") { engine.fillCurrentCustomFXFrame(with: engine.customBrushVelocity) }
-                    miniToolBtn("🧹 CLR") { engine.clearCurrentCustomFXFrame() }
+                    miniToolBtn("Wave") { engine.applyRainbowToCurrentFrame() }
+                    miniToolBtn("Spark") { engine.randomizeCurrentFrameSparks() }
+                    miniToolBtn("Inv") { engine.invertCurrentFrame() }
+                    miniToolBtn("Fill") { engine.fillCurrentCustomFXFrame(with: engine.customBrushVelocity) }
+                    miniToolBtn("Clr") { engine.clearCurrentCustomFXFrame() }
                 }
             }
 
             // FPS & Loop Behavior
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text("SPEED: \(Int(engine.editingCustomFX.fps)) FPS")
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                    Text("Speed: \(Int(engine.editingCustomFX.fps)) FPS")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.7))
                     Slider(value: $engine.editingCustomFX.fps, in: 1...24, step: 1) { _ in
                         if engine.isPlayingCustomFX {
@@ -17644,19 +19034,19 @@ struct ContentView: View {
                 }
 
                 HStack(spacing: 4) {
-                    Text("MODE:")
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                    Text("Mode:")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.7))
                     Spacer()
                     ForEach(CustomFXLoopMode.allCases) { lm in
                         Button(lm.rawValue) {
                             engine.editingCustomFX.loopMode = lm
                         }
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(engine.editingCustomFX.loopMode == lm ? engine.currentTheme.accentPrimary : Color.white.opacity(0.08))
-                        .foregroundColor(engine.editingCustomFX.loopMode == lm ? .black : .white)
+                        .foregroundColor(engine.editingCustomFX.loopMode == lm ? .white : .white)
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                         .buttonStyle(.plain)
                     }
@@ -17670,8 +19060,8 @@ struct ContentView: View {
 
     private var rightWingWaveSynthContent: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("PROCEDURAL LIGHTING SYNTHESIZER")
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+            Text("Procedural Lighting Synthesizer")
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .foregroundColor(engine.currentTheme.headerText)
 
             if isEditingSynthName {
@@ -17680,14 +19070,14 @@ struct ContentView: View {
                         isEditingSynthName = false
                         NSApp.keyWindow?.makeFirstResponder(nil)
                     })
-                    .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .textFieldStyle(.plain)
                     Button(action: {
                         isEditingSynthName = false
                         NSApp.keyWindow?.makeFirstResponder(nil)
                     }) {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
                     }
                     .buttonStyle(.plain)
@@ -17702,10 +19092,10 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 5) {
                         Image(systemName: "pencil")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundColor(Color.white.opacity(0.45))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.62))
                         Text(engine.editingCustomFX.name.trimmingCharacters(in: .whitespaces).isEmpty ? "Click to Name Synth Show..." : engine.editingCustomFX.name)
-                            .font(.system(size: 13.0, weight: .bold, design: .monospaced))
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
                             .foregroundColor(engine.editingCustomFX.name.trimmingCharacters(in: .whitespaces).isEmpty ? Color.white.opacity(0.40) : Color.white)
                             .lineLimit(1)
                         Spacer(minLength: 0)
@@ -17721,8 +19111,8 @@ struct ContentView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("WAVEFORM FORMULA:")
-                    .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                Text("Waveform Formula:")
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundColor(Color(white: 0.7))
                 Picker("", selection: $engine.editingCustomFX.waveShape) {
                     ForEach(CustomWaveShape.allCases) { ws in
@@ -17730,10 +19120,10 @@ struct ContentView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                .font(.system(size: 13, weight: .medium).monospacedDigit())
 
-                Text("VECTOR DIRECTION:")
-                    .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                Text("Vector Direction:")
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundColor(Color(white: 0.7))
                 Picker("", selection: $engine.editingCustomFX.waveDirection) {
                     ForEach(CustomWaveDirection.allCases) { wd in
@@ -17741,33 +19131,33 @@ struct ContentView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                .font(.system(size: 13, weight: .medium).monospacedDigit())
 
                 HStack {
-                    Text("DENSITY:")
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                    Text("Density:")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.7))
                     Slider(value: $engine.editingCustomFX.waveFrequency, in: 0.3...3.0, step: 0.1)
                         .tint(engine.currentTheme.accentPrimary)
                     Text(String(format: "%.1fx", engine.editingCustomFX.waveFrequency))
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(engine.currentTheme.accentPrimary)
                 }
 
                 HStack {
-                    Text("SPEED FPS:")
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                    Text("Speed FPS:")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.7))
                     Slider(value: $engine.editingCustomFX.fps, in: 2...25, step: 1)
                         .tint(engine.currentTheme.accentPrimary)
                     Text("\(Int(engine.editingCustomFX.fps))")
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(engine.currentTheme.accentPrimary)
                 }
 
                 HStack {
-                    Text("MIN COLOR: \(BitchBoyHardwareColor.formattedLabel(for: engine.editingCustomFX.minVelocity))")
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                    Text("Min Color: \(BitchBoyHardwareColor.formattedLabel(for: engine.editingCustomFX.minVelocity))")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(ledColor(engine.editingCustomFX.minVelocity))
                     Slider(
                         value: Binding(
@@ -17780,8 +19170,8 @@ struct ContentView: View {
                 }
 
                 HStack {
-                    Text("MAX COLOR: \(BitchBoyHardwareColor.formattedLabel(for: engine.editingCustomFX.maxVelocity))")
-                        .font(.system(size: 12.0, weight: .bold, design: .monospaced))
+                    Text("Max Color: \(BitchBoyHardwareColor.formattedLabel(for: engine.editingCustomFX.maxVelocity))")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundColor(ledColor(engine.editingCustomFX.maxVelocity))
                     Slider(
                         value: Binding(
@@ -17803,13 +19193,13 @@ struct ContentView: View {
             }) {
                 HStack {
                     Image(systemName: "play.circle.fill")
-                    Text("▶️ STREAM LIVE SYNTH TO BITCHBOY")
+                    Text("▶️ Stream Live Synth to BitchBoy")
                 }
-                .font(.system(size: 12.5, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
                 .background(engine.currentTheme.accentPrimary)
-                .foregroundColor(.black)
+                .foregroundColor(.white)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain)
@@ -17819,12 +19209,12 @@ struct ContentView: View {
             }) {
                 HStack {
                     Image(systemName: "film.stack")
-                    Text("⚡ BAKE INTO 12 KEYFRAMES FOR EDITING")
+                    Text("Bake into 12 Keyframes for Editing")
                 }
-                .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
-                .background(Color(red: 0.92, green: 0.52, blue: 0.16))
+                .background(Color.orange)
                 .foregroundColor(.black)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             }
@@ -17834,12 +19224,12 @@ struct ContentView: View {
                 engine.editingCustomFX.isProcedural = true
                 engine.saveEditingCustomFXToLibrary()
             }) {
-                Text("💾 SAVE PROCEDURAL SHOW TO MY SHOWS")
-                    .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                Text("Save Procedural Show to My Shows")
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
-                    .background(Color(red: 0.16, green: 0.45, blue: 0.34))
-                    .foregroundColor(Color(red: 0.4, green: 0.98, blue: 0.78))
+                    .background(Color.accentColor)
+                    .foregroundColor(Color.accentColor)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain)
@@ -17849,38 +19239,38 @@ struct ContentView: View {
     private var rightWingSavedLibraryContent: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Button("+ NEW BLANK SHOW") {
+                Button("+ New Blank Show") {
                     engine.createNewBlankCustomFX()
                     engine.rightWingTab = "SEQUENCER"
                 }
-                .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
                 .background(engine.currentTheme.accentPrimary)
-                .foregroundColor(.black)
+                .foregroundColor(.white)
                 .clipShape(RoundedRectangle(cornerRadius: 5))
                 .buttonStyle(.plain)
 
-                Button("⚡ TEST CONNECT FX") {
+                Button("Test Connect FX") {
                     engine.triggerBitchBoyConnectedNotificationFX(isManualTest: true)
                 }
-                .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .padding(.horizontal, 6)
                 .padding(.vertical, 4)
-                .background(Color(red: 0.96, green: 0.76, blue: 0.18).opacity(0.25))
-                .foregroundColor(Color(red: 0.96, green: 0.78, blue: 0.25))
+                .background(Color.yellow.opacity(0.25))
+                .foregroundColor(Color.yellow)
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .buttonStyle(.plain)
 
                 Spacer()
 
-                Button("⤓ EXPORT") { engine.exportCustomFXToClipboard() }
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                Button("⤓ Export") { engine.exportCustomFXToClipboard() }
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .padding(.horizontal, 5).padding(.vertical, 4)
                     .background(Color.white.opacity(0.1)).foregroundColor(.white).clipShape(RoundedRectangle(cornerRadius: 4)).buttonStyle(.plain)
 
-                Button("⤒ IMPORT") { engine.importCustomFXFromClipboard() }
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                Button("⤒ Import") { engine.importCustomFXFromClipboard() }
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .padding(.horizontal, 5).padding(.vertical, 4)
                     .background(Color.white.opacity(0.1)).foregroundColor(.white).clipShape(RoundedRectangle(cornerRadius: 4)).buttonStyle(.plain)
             }
@@ -17894,44 +19284,44 @@ struct ContentView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 4) {
                                     Text(fx.name)
-                                        .font(.system(size: 13.0, weight: .heavy, design: .monospaced))
+                                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                                         .foregroundColor(.white)
                                         .lineLimit(1)
                                     if isConnectFX {
-                                        Text("ON-CONNECT")
-                                            .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
+                                        Text("On-Connect")
+                                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                             .padding(.horizontal, 4)
                                             .padding(.vertical, 1)
-                                            .background(Color(red: 0.96, green: 0.76, blue: 0.18))
+                                            .background(Color.yellow)
                                             .foregroundColor(.black)
                                             .clipShape(Capsule())
                                     }
                                 }
-                                Text(fx.isProcedural ? "WAVE SYNTH // \(fx.waveShape.rawValue)" : "\(fx.frames.count) FRAMES // \(Int(fx.fps)) FPS // \(fx.loopMode.rawValue)")
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundColor(Color(white: 0.6))
+                                Text(fx.isProcedural ? "Wave Synth · \(fx.waveShape.rawValue)" : "\(fx.frames.count) Frames · \(Int(fx.fps)) FPS · \(fx.loopMode.rawValue)")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundColor(Color(white: 0.74))
                             }
                             Spacer()
                             Button(action: {
                                 engine.setAsOnConnectFX(fx)
                             }) {
                                 Image(systemName: isConnectFX ? "bolt.circle.fill" : "bolt.fill")
-                                    .font(.system(size: 13.0))
+                                    .font(.system(size: 13))
                                     .padding(4)
-                                    .background(isConnectFX ? Color(red: 0.96, green: 0.76, blue: 0.18) : Color.white.opacity(0.12))
-                                    .foregroundColor(isConnectFX ? .black : Color(red: 0.96, green: 0.78, blue: 0.25))
+                                    .background(isConnectFX ? Color.yellow : Color.white.opacity(0.12))
+                                    .foregroundColor(isConnectFX ? .black : Color.yellow)
                                     .clipShape(RoundedRectangle(cornerRadius: 4))
                             }
                             .buttonStyle(.plain)
 
-                            Button(isRunning ? "⏹" : "▶️ RUN") {
+                            Button(isRunning ? "" : "▶️ Run") {
                                 if isRunning {
                                     engine.stopCustomEffect()
                                 } else {
                                     engine.playCustomEffect(fx)
                                 }
                             }
-                            .font(.system(size: 12.0, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .padding(.horizontal, 6)
                             .padding(.vertical, 4)
                             .background(isRunning ? Color.red : engine.currentTheme.accentPrimary)
@@ -17939,19 +19329,19 @@ struct ContentView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                             .buttonStyle(.plain)
 
-                            Button("✏️") {
+                            Button {
                                 engine.selectCustomFXForEditing(fx)
-                            }
-                            .font(.system(size: 12.0, design: .monospaced))
+                            } label: { Image(systemName: "pencil") }
+                            .font(.system(size: 13, design: .monospaced))
                             .padding(4)
                             .background(Color.white.opacity(0.12))
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                             .buttonStyle(.plain)
 
-                            Button("🗑️") {
+                            Button {
                                 engine.deleteSavedCustomFX(fx)
-                            }
-                            .font(.system(size: 12.0, design: .monospaced))
+                            } label: { Image(systemName: "trash") }
+                            .font(.system(size: 13, design: .monospaced))
                             .padding(4)
                             .background(Color.red.opacity(0.22))
                             .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -17983,12 +19373,11 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "waveform.circle.fill")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(isEnabled ? activeColor : Color(white: 0.5))
-                            .shadow(color: isEnabled ? activeColor.opacity(0.85) : .clear, radius: 4)
 
-                        Text("REACTIVE FX")
-                            .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                        Text("Reactive FX")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -17996,7 +19385,6 @@ struct ContentView: View {
                         Circle()
                             .fill(isEnabled ? Color.green : Color(white: 0.4))
                             .frame(width: 5, height: 5)
-                            .shadow(color: isEnabled ? Color.green : .clear, radius: 3)
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -18028,8 +19416,8 @@ struct ContentView: View {
                         Circle()
                             .fill(isEnabled ? Color.green : Color(white: 0.4))
                             .frame(width: 5, height: 5)
-                        Text(isEnabled ? "FX ACTIVE" : "FX OFF")
-                            .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                        Text(isEnabled ? "FX Active" : "FX Off")
+                            .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                     }
                     .padding(.horizontal, 5 * scale)
                     .padding(.vertical, 3 * scale)
@@ -18042,14 +19430,14 @@ struct ContentView: View {
                 Spacer()
 
                 HStack(spacing: 3) {
-                    Text("SPEED:")
-                        .font(.system(size: 11.5 * scale, weight: .bold, design: .monospaced))
+                    Text("Speed:")
+                        .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
                         .foregroundColor(Color(white: 0.7))
                     Slider(value: $engine.reactiveFXSpeed, in: 0.4...3.0, step: 0.1)
                         .frame(width: 50 * scale)
                         .tint(activeColor)
                     Text(String(format: "%.1fx", engine.reactiveFXSpeed))
-                        .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                         .foregroundColor(activeColor)
                 }
             }
@@ -18067,10 +19455,10 @@ struct ContentView: View {
                             }) {
                                 VStack(spacing: 3 * scale) {
                                     Image(systemName: mode.icon)
-                                        .font(.system(size: 12 * scale, weight: .bold))
+                                        .font(.system(size: 13 * scale, weight: .semibold))
                                         .foregroundColor(isSel ? .black : activeColor)
                                     Text(mode.rawValue)
-                                        .font(.system(size: 13.5 * scale, weight: .heavy, design: .monospaced))
+                                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                                         .foregroundColor(isSel ? .black : .white)
                                         .lineLimit(1)
                                 }
@@ -18084,7 +19472,6 @@ struct ContentView: View {
                                     RoundedRectangle(cornerRadius: 6)
                                         .stroke(isSel ? Color.white.opacity(0.75) : activeColor.opacity(0.28), lineWidth: isSel ? 1.3 : 0.8)
                                 )
-                                .shadow(color: isSel ? activeColor.opacity(0.55) : .clear, radius: 4)
                             }
                             .buttonStyle(.plain)
                         }
@@ -18099,16 +19486,16 @@ struct ContentView: View {
                                 SoundEffect.knobTick.play(with: engine.soundPack)
                             }) {
                                 HStack(spacing: 3) {
-                                    Text("🌈")
-                                        .font(.system(size: 12.5 * scale))
-                                    Text("PRISM RAINBOW")
-                                        .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 13 * scale))
+                                    Text("Prism Rainbow")
+                                        .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                                         .lineLimit(1)
                                 }
                                 .padding(.horizontal, 6 * scale)
                                 .padding(.vertical, 2.5 * scale)
                                 .background(engine.reactiveFXRainbowColor ? engine.currentTheme.accentPrimary : Color.white.opacity(0.1))
-                                .foregroundColor(engine.reactiveFXRainbowColor ? .black : .white)
+                                .foregroundColor(engine.reactiveFXRainbowColor ? .white : .white)
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                             }
                             .buttonStyle(.plain)
@@ -18119,12 +19506,12 @@ struct ContentView: View {
                             if !engine.reactiveFXRainbowColor {
                                 HStack(spacing: 3) {
                                     Text(BitchBoyHardwareColor.formattedLabel(for: engine.reactiveFXColorVelocity))
-                                        .font(.system(size: 12.0 * scale, weight: .bold, design: .monospaced))
+                                        .font(.system(size: 13 * scale, weight: .medium).monospacedDigit())
                                         .foregroundColor(ledColor(engine.reactiveFXColorVelocity))
                                     HStack(spacing: 1.5) {
                                         Text("V:")
-                                            .font(.system(size: 11.0 * scale, weight: .bold, design: .monospaced))
-                                            .foregroundColor(Color(white: 0.5))
+                                            .font(.system(size: 12 * scale, weight: .medium).monospacedDigit())
+                                            .foregroundColor(Color(white: 0.66))
                                         TextField("78", text: Binding(
                                             get: { String(engine.reactiveFXColorVelocity) },
                                             set: { val in
@@ -18133,7 +19520,7 @@ struct ContentView: View {
                                                 }
                                             }
                                         ))
-                                        .font(.system(size: 11.5 * scale, weight: .heavy, design: .monospaced))
+                                        .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                                         .textFieldStyle(.plain)
                                         .multilineTextAlignment(.center)
                                         .frame(width: 24 * scale, height: 13 * scale)
@@ -18143,8 +19530,8 @@ struct ContentView: View {
                                     }
                                 }
                             } else {
-                                Text("MULTI-COLOR")
-                                    .font(.system(size: 12.0 * scale, weight: .bold, design: .monospaced))
+                                Text("Multi-Color")
+                                    .font(.system(size: 13 * scale, weight: .medium).monospacedDigit())
                                     .foregroundColor(engine.currentTheme.accentPrimary)
                             }
                         }
@@ -18161,7 +19548,6 @@ struct ContentView: View {
                                         Circle()
                                             .stroke(Color.white, lineWidth: isPicked ? 1.6 : 0)
                                     )
-                                    .shadow(color: isPicked ? ledColor(vel) : .clear, radius: 3)
                                     .onTapGesture {
                                         engine.reactiveFXRainbowColor = false
                                         engine.reactiveFXColorVelocity = vel
@@ -18182,9 +19568,9 @@ struct ContentView: View {
                         }) {
                             HStack(spacing: 4 * scale) {
                                 Image(systemName: "hand.tap.fill")
-                                    .font(.system(size: 13.0 * scale))
-                                Text("TEST RIPPLE PULSE")
-                                    .font(.system(size: 12.0 * scale, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 13 * scale))
+                                Text("Test Ripple Pulse")
+                                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 5 * scale)
@@ -18195,8 +19581,8 @@ struct ContentView: View {
                         }
                         .buttonStyle(.plain)
 
-                        Text(engine.reactiveWaveCount == 0 ? "PRESS ANY KEY" : "⚡ \(engine.reactiveWaveCount) WAVES")
-                            .font(.system(size: 11.5 * scale, weight: .heavy, design: .monospaced))
+                        Text(engine.reactiveWaveCount == 0 ? "Press Any Key" : "\(engine.reactiveWaveCount) Waves")
+                            .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.reactiveWaveCount == 0 ? Color(white: 0.55) : Color.yellow)
                             .padding(.horizontal, 6 * scale)
                             .padding(.vertical, 5 * scale)
@@ -18222,11 +19608,11 @@ struct ContentView: View {
     private func wingTabButton(title: String, active: Bool, scale: CGFloat = 1.0, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12 * scale, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6.5 * scale)
                 .background(active ? engine.currentTheme.accentPrimary : Color.white.opacity(0.08))
-                .foregroundColor(active ? .black : Color(white: 0.88))
+                .foregroundColor(active ? .white : Color(white: 0.88))
                 .clipShape(RoundedRectangle(cornerRadius: 5))
         }
         .buttonStyle(.plain)
@@ -18237,9 +19623,9 @@ struct ContentView: View {
         Button(action: { isOn.wrappedValue.toggle() }) {
             HStack(spacing: 3 * scale) {
                 Image(systemName: isOn.wrappedValue ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 11 * scale))
+                    .font(.system(size: 12 * scale))
                 Text(label)
-                    .font(.system(size: 11.5 * scale, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 12 * scale, weight: .semibold).monospacedDigit())
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4 * scale)
@@ -18255,10 +19641,10 @@ struct ContentView: View {
         Button(action: action) {
             VStack(spacing: 4 * scale) {
                 Image(systemName: icon)
-                    .font(.system(size: 13 * scale, weight: .bold))
+                    .font(.system(size: 13 * scale, weight: .semibold))
                     .foregroundColor(engine.currentTheme.accentPrimary)
                 Text(title)
-                    .font(.system(size: 13.5 * scale, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 13 * scale, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
@@ -18297,7 +19683,7 @@ struct ContentView: View {
     private func miniToolBtn(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 13.5, weight: .heavy, design: .monospaced))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
                 .background(Color.white.opacity(0.12))
@@ -18314,35 +19700,35 @@ struct ContentView: View {
     private var section1KeyGrid8x4: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("1. 8X4 KEY GRID")
-                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                Text("8×4 Key Grid")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
                     .lineLimit(1)
 
-                Text("32 KEYS")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(red: 0.15, green: 0.85, blue: 0.95))
+                Text("32 Keys")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color(white: 0.6))
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
-                    .background(Color(red: 0.15, green: 0.85, blue: 0.95).opacity(0.12))
+                    .background(Color.white.opacity(0.07))
                     .clipShape(RoundedRectangle(cornerRadius: 3))
 
                 Spacer(minLength: 4)
 
                 if engine.detachedModules.contains(.keyGrid8x4) {
-                    Text("POPPED OUT")
-                        .font(.system(size: 7, weight: .heavy, design: .monospaced))
-                        .foregroundColor(Color.cyan)
+                    Text("Popped Out")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundColor(Color(white: 0.6))
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(Color.cyan.opacity(0.15))
+                        .background(Color.white.opacity(0.07))
                         .clipShape(Capsule())
                 }
                 Button(action: {
                     engine.popOutModuleToWindow(.keyGrid8x4)
                 }) {
                     Image(systemName: "macwindow.badge.plus")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(engine.currentTheme.accentPrimary)
                         .frame(width: 28, height: 22)
                         .background(Color.white.opacity(0.12))
@@ -18359,10 +19745,10 @@ struct ContentView: View {
                     HStack(spacing: 7) {
                         ForEach(0..<8, id: \.self) { c in
                             let idx = r * 8 + c
-                            HardwareKeyCap(
+                            LiveLEDKeyCap(
+                                cell: engine.ledDisplay.cell(idx),
                                 item: engine.controls[idx],
                                 isSelected: engine.selectedIndices.contains(idx) || engine.selectedIndex == idx,
-                                color: ledColor(engine.controls[idx].currentLED),
                                 sectionBorder: engine.currentTheme.sectionOutline,
                                 keyWidth: 52,
                                 keyHeight: 45,
@@ -18372,7 +19758,6 @@ struct ContentView: View {
                                     engine.handleKeyPressWithModifiers(index: idx, isShiftDown: isShift)
                                 }
                             )
-                            .equatable()
                             .contextMenu { controlContextMenu(for: idx) }
                         }
                     }
@@ -18380,7 +19765,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(Color(red: 0.08, green: 0.04, blue: 0.04).opacity(0.8))
+            .background(Color(white: 0.05).opacity(0.8))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(engine.currentTheme.sectionOutline.opacity(0.85), lineWidth: 1.2)
@@ -18394,10 +19779,10 @@ struct ContentView: View {
                             .fill(Color.black)
                         VStack(spacing: 5) {
                             Image(systemName: "poweroff")
-                                .font(.system(size: 22, weight: .bold))
+                                .font(.system(size: 22, weight: .semibold))
                                 .foregroundColor(Color.white.opacity(0.22))
-                            Text("KEY GRID // BLACKOUT")
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            Text("Key Grid · Blackout")
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
                                 .foregroundColor(Color.white.opacity(0.30))
                         }
                     }
@@ -18416,35 +19801,35 @@ struct ContentView: View {
     private var section2KeyStrip1x8: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("2. 1X8 KEY STRIP")
-                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                Text("1×8 Key Strip")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
                     .lineLimit(1)
 
-                Text("8 KEYS")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(red: 0.96, green: 0.78, blue: 0.35))
+                Text("8 Keys")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color.yellow)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
-                    .background(Color(red: 0.96, green: 0.78, blue: 0.35).opacity(0.12))
+                    .background(Color.yellow.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: 3))
 
                 Spacer(minLength: 4)
 
                 if engine.detachedModules.contains(.keyStrip1x8) {
-                    Text("POPPED OUT")
-                        .font(.system(size: 7, weight: .heavy, design: .monospaced))
-                        .foregroundColor(Color.cyan)
+                    Text("Popped Out")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundColor(Color(white: 0.6))
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(Color.cyan.opacity(0.15))
+                        .background(Color.white.opacity(0.07))
                         .clipShape(Capsule())
                 }
                 Button(action: {
                     engine.popOutModuleToWindow(.keyStrip1x8)
                 }) {
                     Image(systemName: "macwindow.badge.plus")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(engine.currentTheme.accentPrimary)
                         .frame(width: 28, height: 22)
                         .background(Color.white.opacity(0.12))
@@ -18458,10 +19843,10 @@ struct ContentView: View {
 
             HStack(spacing: 7) {
                 ForEach(32..<40, id: \.self) { idx in
-                    HardwareKeyCap(
+                    LiveLEDKeyCap(
+                        cell: engine.ledDisplay.cell(idx),
                         item: engine.controls[idx],
                         isSelected: engine.selectedIndices.contains(idx) || engine.selectedIndex == idx,
-                        color: ledColor(engine.controls[idx].currentLED),
                         sectionBorder: engine.currentTheme.sectionOutline,
                         keyWidth: 52,
                         keyHeight: 45,
@@ -18470,13 +19855,12 @@ struct ContentView: View {
                             engine.handleKeyPressWithModifiers(index: idx, isShiftDown: isShift)
                         }
                     )
-                    .equatable()
                     .contextMenu { controlContextMenu(for: idx) }
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(Color(red: 0.08, green: 0.04, blue: 0.04).opacity(0.8))
+            .background(Color(white: 0.05).opacity(0.8))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(engine.currentTheme.sectionOutline.opacity(0.85), lineWidth: 1.2)
@@ -18490,10 +19874,10 @@ struct ContentView: View {
                             .fill(Color.black)
                         HStack(spacing: 6) {
                             Image(systemName: "poweroff")
-                                .font(.system(size: 14, weight: .bold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundColor(Color.white.opacity(0.22))
-                            Text("KEY STRIP // BLACKOUT")
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            Text("Key Strip · Blackout")
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
                                 .foregroundColor(Color.white.opacity(0.30))
                         }
                     }
@@ -18512,28 +19896,28 @@ struct ContentView: View {
     private var section4VerticalFaders: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("4. 8 V-FADERS")
-                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                Text("8 V-Faders")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
                     .lineLimit(1)
 
                 Text("CC 0–7")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color(red: 0.22, green: 0.96, blue: 0.76))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color.accentColor)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
-                    .background(Color(red: 0.22, green: 0.96, blue: 0.76).opacity(0.12))
+                    .background(Color.accentColor.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: 3))
 
                 Spacer(minLength: 4)
 
                 if engine.detachedModules.contains(.verticalFaders) {
-                    Text("POPPED OUT")
-                        .font(.system(size: 7, weight: .heavy, design: .monospaced))
-                        .foregroundColor(Color.cyan)
+                    Text("Popped Out")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundColor(Color(white: 0.6))
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(Color.cyan.opacity(0.15))
+                        .background(Color.white.opacity(0.07))
                         .clipShape(Capsule())
                 }
                 Button(action: {
@@ -18546,17 +19930,17 @@ struct ContentView: View {
                 }) {
                     HStack(spacing: 3) {
                         Image(systemName: "slider.vertical.3")
-                        Text(engine.vuMeterLEDsEnabled ? "VU LEDS: ON" : "VU LEDS: OFF")
-                            .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                        Text(engine.vuMeterLEDsEnabled ? "VU LEDs: On" : "VU LEDs: Off")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .lineLimit(1)
                     }
-                    .font(.system(size: 7, weight: .bold, design: .monospaced))
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(Color.black.opacity(0.5))
-                    .foregroundColor(engine.vuMeterLEDsEnabled ? Color(red: 0.22, green: 0.96, blue: 0.76) : Color(white: 0.6))
+                    .foregroundColor(engine.vuMeterLEDsEnabled ? Color.accentColor : Color(white: 0.6))
                     .clipShape(RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(red: 0.22, green: 0.96, blue: 0.76).opacity(0.5), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.accentColor.opacity(0.5), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
 
@@ -18564,7 +19948,7 @@ struct ContentView: View {
                     engine.popOutModuleToWindow(.verticalFaders)
                 }) {
                     Image(systemName: "macwindow.badge.plus")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(engine.currentTheme.accentPrimary)
                         .frame(width: 28, height: 22)
                         .background(Color.white.opacity(0.12))
@@ -18606,10 +19990,10 @@ struct ContentView: View {
                             .fill(Color.black)
                         VStack(spacing: 6) {
                             Image(systemName: "poweroff")
-                                .font(.system(size: 24, weight: .bold))
+                                .font(.system(size: 22, weight: .semibold))
                                 .foregroundColor(Color.white.opacity(0.22))
-                            Text("V-FADERS // BLACKOUT")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            Text("V-Faders · Blackout")
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
                                 .foregroundColor(Color.white.opacity(0.30))
                         }
                     }
@@ -18628,14 +20012,14 @@ struct ContentView: View {
     private var section5HorizontalFaders: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
-                Text("5. 4 H-FADERS")
-                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                Text("4 H-Faders")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
                     .lineLimit(1)
 
                 Text("CC 8–11")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color.white.opacity(0.55))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color.white.opacity(0.70))
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
                     .background(Color.white.opacity(0.06))
@@ -18644,19 +20028,19 @@ struct ContentView: View {
                 Spacer(minLength: 4)
 
                 if engine.detachedModules.contains(.horizontalFaders) {
-                    Text("POPPED OUT")
-                        .font(.system(size: 7, weight: .heavy, design: .monospaced))
-                        .foregroundColor(Color.cyan)
+                    Text("Popped Out")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundColor(Color(white: 0.6))
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(Color.cyan.opacity(0.15))
+                        .background(Color.white.opacity(0.07))
                         .clipShape(Capsule())
                 }
                 Button(action: {
                     engine.popOutModuleToWindow(.horizontalFaders)
                 }) {
                     Image(systemName: "macwindow.badge.plus")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(engine.currentTheme.accentPrimary)
                         .frame(width: 28, height: 22)
                         .background(Color.white.opacity(0.12))
@@ -18696,10 +20080,10 @@ struct ContentView: View {
                             .fill(Color.black)
                         VStack(spacing: 5) {
                             Image(systemName: "poweroff")
-                                .font(.system(size: 16, weight: .bold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundColor(Color.white.opacity(0.22))
-                            Text("H-FADERS // BLACKOUT")
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            Text("H-Faders · Blackout")
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
                                 .foregroundColor(Color.white.opacity(0.30))
                         }
                     }
@@ -18717,14 +20101,14 @@ struct ContentView: View {
     private var section6RotaryKnobs: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
-                Text("6. 2X4 KNOBS")
-                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                Text("2×4 Knobs")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
                     .lineLimit(1)
 
                 Text("CC 20–27")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color.white.opacity(0.55))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color.white.opacity(0.70))
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
                     .background(Color.white.opacity(0.06))
@@ -18733,19 +20117,19 @@ struct ContentView: View {
                 Spacer(minLength: 4)
 
                 if engine.detachedModules.contains(.rotaryKnobs) {
-                    Text("POPPED OUT")
-                        .font(.system(size: 7, weight: .heavy, design: .monospaced))
-                        .foregroundColor(Color.cyan)
+                    Text("Popped Out")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundColor(Color(white: 0.6))
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(Color.cyan.opacity(0.15))
+                        .background(Color.white.opacity(0.07))
                         .clipShape(Capsule())
                 }
                 Button(action: {
                     engine.popOutModuleToWindow(.rotaryKnobs)
                 }) {
                     Image(systemName: "macwindow.badge.plus")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(engine.currentTheme.accentPrimary)
                         .frame(width: 28, height: 22)
                         .background(Color.white.opacity(0.12))
@@ -18791,10 +20175,10 @@ struct ContentView: View {
                             .fill(Color.black)
                         VStack(spacing: 6) {
                             Image(systemName: "poweroff")
-                                .font(.system(size: 20, weight: .bold))
+                                .font(.system(size: 22, weight: .semibold))
                                 .foregroundColor(Color.white.opacity(0.22))
-                            Text("KNOBS // BLACKOUT")
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            Text("Knobs · Blackout")
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
                                 .foregroundColor(Color.white.opacity(0.30))
                         }
                     }
@@ -18943,7 +20327,7 @@ struct ContentView: View {
         ZStack {
             // Inspector Bezel: Sleek dark milled slate chassis with chamfered inner bevel
             RoundedRectangle(cornerRadius: 12)
-                .fill(Color(red: 0.08, green: 0.11, blue: 0.13))
+                .fill(Color(white: 0.11))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12)
                         .stroke(
@@ -18990,7 +20374,7 @@ struct ContentView: View {
                             }
                         }) {
                             Image(systemName: "chevron.left")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .frame(width: 20, height: 22)
                                 .background(Color.white.opacity(0.14))
                                 .foregroundColor(.white)
@@ -19000,11 +20384,11 @@ struct ContentView: View {
                         .help("Previous Key/Control")
 
                         Text("\(selectedControl.label) // N\(selectedControl.number)")
-                            .font(.system(size: 13, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(engine.currentTheme.accentPrimary)
-                            .foregroundColor(.black)
+                            .foregroundColor(.white)
                             .clipShape(RoundedRectangle(cornerRadius: 4.5))
 
                         Button(action: {
@@ -19014,7 +20398,7 @@ struct ContentView: View {
                             }
                         }) {
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .frame(width: 20, height: 22)
                                 .background(Color.white.opacity(0.14))
                                 .foregroundColor(.white)
@@ -19027,12 +20411,12 @@ struct ContentView: View {
                     Spacer()
 
                     if engine.detachedModules.contains(.colorPickerHUD) {
-                        Text("POPPED OUT")
-                            .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
-                            .foregroundColor(Color.cyan)
+                        Text("Popped Out")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundColor(Color(white: 0.6))
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
-                            .background(Color.cyan.opacity(0.15))
+                            .background(Color.white.opacity(0.07))
                             .clipShape(Capsule())
                     }
 
@@ -19040,7 +20424,7 @@ struct ContentView: View {
                         engine.popOutModuleToWindow(.colorPickerHUD)
                     }) {
                         Image(systemName: "macwindow.badge.plus")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(engine.currentTheme.accentPrimary)
                             .frame(width: 28, height: 22)
                             .background(Color.white.opacity(0.12))
@@ -19052,11 +20436,11 @@ struct ContentView: View {
 
                     // Multi-select indicator badge
                     if engine.selectedIndices.count > 1 {
-                        Text("\(engine.selectedIndices.count) SEL")
-                            .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                        Text("\(engine.selectedIndices.count) Sel")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2.5)
-                            .background(Color.cyan)
+                            .background(Color.accentColor)
                             .foregroundColor(.black)
                             .clipShape(Capsule())
                     }
@@ -19068,7 +20452,7 @@ struct ContentView: View {
                             .frame(width: 15, height: 15)
                             .overlay(RoundedRectangle(cornerRadius: 3.5).stroke(Color.white.opacity(0.4), lineWidth: 1))
                         Text(BitchBoyHardwareColor.formattedLabel(for: selectedControl.currentLED))
-                            .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .foregroundColor(ledColor(selectedControl.currentLED))
                             .lineLimit(1)
                     }
@@ -19081,9 +20465,9 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 2.5) {
                             Image(systemName: "doc.on.doc")
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text("COPY")
-                                .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Copy")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         }
                         .padding(.horizontal, 5)
                         .padding(.vertical, 3)
@@ -19099,9 +20483,9 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 2.5) {
                             Image(systemName: "doc.badge.arrow.up")
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text(engine.selectedIndices.count > 1 ? "PASTE (\(engine.selectedIndices.count))" : "PASTE")
-                                .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(engine.selectedIndices.count > 1 ? "Paste (\(engine.selectedIndices.count))" : "Paste")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         }
                         .padding(.horizontal, 5)
                         .padding(.vertical, 3)
@@ -19120,9 +20504,9 @@ struct ContentView: View {
                         }) {
                             HStack(spacing: 2) {
                                 Image(systemName: "paintbrush.fill")
-                                    .font(.system(size: 9, weight: .bold))
-                                Text("COLOR")
-                                    .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("Color")
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             }
                             .padding(.horizontal, 4.5)
                             .padding(.vertical, 3)
@@ -19142,10 +20526,10 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 2) {
                             Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 9.5, weight: .bold))
+                                .font(.system(size: 12, weight: .semibold))
                             if engine.undoStepsCount > 0 {
                                 Text("\(engine.undoStepsCount)")
-                                    .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             }
                         }
                         .padding(.horizontal, 5)
@@ -19163,10 +20547,10 @@ struct ContentView: View {
                     }) {
                         HStack(spacing: 2) {
                             Image(systemName: "arrow.uturn.forward")
-                                .font(.system(size: 9.5, weight: .bold))
+                                .font(.system(size: 12, weight: .semibold))
                             if engine.redoStepsCount > 0 {
                                 Text("\(engine.redoStepsCount)")
-                                    .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             }
                         }
                         .padding(.horizontal, 5)
@@ -19183,11 +20567,11 @@ struct ContentView: View {
                         engine.resetSelectedControls()
                     }) {
                         Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 9.5, weight: .bold))
+                            .font(.system(size: 12, weight: .semibold))
                             .padding(.horizontal, 4)
                             .padding(.vertical, 3)
                             .background(Color.red.opacity(0.18))
-                            .foregroundColor(Color(red: 1, green: 0.5, blue: 0.5))
+                            .foregroundColor(Color.red)
                             .clipShape(RoundedRectangle(cornerRadius: 3.5))
                     }
                     .buttonStyle(.plain)
@@ -19197,8 +20581,8 @@ struct ContentView: View {
 
                 // Custom Name Editor
                 HStack(spacing: 5) {
-                    Text("NAME:")
-                        .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                    Text("Name:")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundColor(Color(white: 0.70))
 
                     if isEditingNameBox {
@@ -19207,7 +20591,7 @@ struct ContentView: View {
                             engine.saveCurrentSlot()
                         })
                         .focused($isNameFieldFocused)
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .textFieldStyle(.plain)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
@@ -19223,10 +20607,10 @@ struct ContentView: View {
                             engine.saveCurrentSlot()
                         }) {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 9.5, weight: .heavy))
+                                .font(.system(size: 12, weight: .semibold))
                                 .padding(4)
                                 .background(engine.currentTheme.accentPrimary)
-                                .foregroundColor(.black)
+                                .foregroundColor(.white)
                                 .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -19234,13 +20618,13 @@ struct ContentView: View {
                         HStack(spacing: 5) {
                             let custom = engine.controls[engine.selectedIndex].customName
                             Text(custom.isEmpty ? selectedControl.label : custom)
-                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                .font(.system(size: 13, weight: .medium).monospacedDigit())
                                 .foregroundColor(custom.isEmpty ? Color(white: 0.55) : .white)
                                 .lineLimit(1)
                             Spacer()
                             Image(systemName: "pencil")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundColor(Color(white: 0.55))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Color(white: 0.70))
                         }
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3.5)
@@ -19263,16 +20647,16 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
                         Text(selectedControl.zone)
-                            .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .foregroundColor(engine.currentTheme.headerText)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Spacer()
                     }
                     HStack {
-                        Text("MODE: \(selectedControl.feedbackMode.rawValue) // \(selectedControl.actionType.rawValue)")
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
-                            .foregroundColor(Color(red: 0.96, green: 0.78, blue: 0.35))
+                        Text("Mode: \(selectedControl.feedbackMode.rawValue) · \(selectedControl.actionType.rawValue)")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundColor(Color.yellow)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Spacer()
@@ -19286,12 +20670,12 @@ struct ContentView: View {
                             inspectorTab = 0
                             SoundEffect.knobTick.play(with: engine.soundPack)
                         }) {
-                            Text("💡 LED COLORS")
-                                .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                            Text("LED Colors")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 4)
                                 .background(inspectorTab == 0 ? engine.currentTheme.accentPrimary : Color.white.opacity(0.08))
-                                .foregroundColor(inspectorTab == 0 ? .black : Color(white: 0.80))
+                                .foregroundColor(inspectorTab == 0 ? .white : Color(white: 0.80))
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                         }
                         .buttonStyle(.plain)
@@ -19301,15 +20685,15 @@ struct ContentView: View {
                             SoundEffect.knobTick.play(with: engine.soundPack)
                         }) {
                             HStack(spacing: 3) {
-                                Text("⌨️ QWERTY KEY")
+                                Text("QWERTY Key")
                                 if selectedControl.actionType == .qwerty {
-                                    Circle().fill(Color(red: 0.98, green: 0.78, blue: 0.25)).frame(width: 5, height: 5)
+                                    Circle().fill(Color.yellow).frame(width: 5, height: 5)
                                 }
                             }
-                            .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
-                            .background(inspectorTab == 1 ? Color(red: 0.98, green: 0.78, blue: 0.25) : Color.white.opacity(0.08))
+                            .background(inspectorTab == 1 ? Color.yellow : Color.white.opacity(0.08))
                             .foregroundColor(inspectorTab == 1 ? .black : Color(white: 0.80))
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                         }
@@ -19320,16 +20704,16 @@ struct ContentView: View {
                         // TAB 1: LED VELOCITIES & PALETTE
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 5) {
-                                Text(engine.selectedIndices.count > 1 ? "IDLE LED (BATCH):" : "IDLE LED:")
-                                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                Text(engine.selectedIndices.count > 1 ? "Idle LED (Batch):" : "Idle LED:")
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                     .foregroundColor(Color(white: 0.80))
                                 Spacer()
 
                                 // Direct Velocity Number Input Box
                                 HStack(spacing: 3) {
-                                    Text("VEL:")
-                                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                                        .foregroundColor(Color(white: 0.60))
+                                    Text("Vel:")
+                                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                        .foregroundColor(Color(white: 0.74))
                                     TextField("0", text: Binding(
                                         get: { String(engine.controls[engine.selectedIndex].idleVelocity) },
                                         set: { val in
@@ -19346,7 +20730,7 @@ struct ContentView: View {
                                             }
                                         }
                                     ))
-                                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                     .textFieldStyle(.plain)
                                     .multilineTextAlignment(.center)
                                     .frame(width: 34, height: 18)
@@ -19358,12 +20742,31 @@ struct ContentView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 3.5))
                                 }
 
-                                Circle()
-                                    .fill(ledColor(engine.controls[engine.selectedIndex].idleVelocity))
-                                    .frame(width: 9, height: 9)
-                                Text(BitchBoyHardwareColor.formattedLabel(for: engine.controls[engine.selectedIndex].idleVelocity))
-                                    .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
-                                    .foregroundColor(ledColor(engine.controls[engine.selectedIndex].idleVelocity))
+                                // Tap the swatch to open the pop-out color selector
+                                Button(action: { showIdleColorPopover.toggle() }) {
+                                    HStack(spacing: 5) {
+                                        Circle()
+                                            .fill(ledColor(engine.controls[engine.selectedIndex].idleVelocity))
+                                            .frame(width: 9, height: 9)
+                                        Text(BitchBoyHardwareColor.formattedLabel(for: engine.controls[engine.selectedIndex].idleVelocity))
+                                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                            .foregroundColor(ledColor(engine.controls[engine.selectedIndex].idleVelocity))
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundColor(Color(white: 0.74))
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Open color selector")
+                                .popover(isPresented: $showIdleColorPopover, arrowEdge: .bottom) {
+                                    ledColorPopover(
+                                        title: engine.selectedIndices.count > 1 ? "Idle LED Color (Batch)" : "Idle LED Color",
+                                        current: engine.controls[engine.selectedIndex].idleVelocity,
+                                        isPresented: $showIdleColorPopover,
+                                        apply: applyIdleVelocity
+                                    )
+                                }
                             }
                             Slider(
                                 value: Binding(
@@ -19382,22 +20785,22 @@ struct ContentView: View {
                                 in: 0...127,
                                 step: 1
                             )
-                            .tint(Color(red: 0.85, green: 0.35, blue: 0.30))
+                            .tint(Color.red)
                         }
 
                         // Pressed Velocity Slider
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 5) {
-                                Text(engine.selectedIndices.count > 1 ? "PRESSED LED (BATCH):" : "PRESSED LED:")
-                                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                Text(engine.selectedIndices.count > 1 ? "Pressed LED (Batch):" : "Pressed LED:")
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                     .foregroundColor(Color(white: 0.80))
                                 Spacer()
 
                                 // Direct Velocity Number Input Box
                                 HStack(spacing: 3) {
-                                    Text("VEL:")
-                                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                                        .foregroundColor(Color(white: 0.60))
+                                    Text("Vel:")
+                                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                        .foregroundColor(Color(white: 0.74))
                                     TextField("0", text: Binding(
                                         get: { String(engine.controls[engine.selectedIndex].activeVelocity) },
                                         set: { val in
@@ -19412,7 +20815,7 @@ struct ContentView: View {
                                             }
                                         }
                                     ))
-                                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                     .textFieldStyle(.plain)
                                     .multilineTextAlignment(.center)
                                     .frame(width: 34, height: 18)
@@ -19424,12 +20827,31 @@ struct ContentView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 3.5))
                                 }
 
-                                Circle()
-                                    .fill(ledColor(engine.controls[engine.selectedIndex].activeVelocity))
-                                    .frame(width: 9, height: 9)
-                                Text(BitchBoyHardwareColor.formattedLabel(for: engine.controls[engine.selectedIndex].activeVelocity))
-                                    .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
-                                    .foregroundColor(ledColor(engine.controls[engine.selectedIndex].activeVelocity))
+                                // Tap the swatch to open the pop-out color selector
+                                Button(action: { showPressedColorPopover.toggle() }) {
+                                    HStack(spacing: 5) {
+                                        Circle()
+                                            .fill(ledColor(engine.controls[engine.selectedIndex].activeVelocity))
+                                            .frame(width: 9, height: 9)
+                                        Text(BitchBoyHardwareColor.formattedLabel(for: engine.controls[engine.selectedIndex].activeVelocity))
+                                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                            .foregroundColor(ledColor(engine.controls[engine.selectedIndex].activeVelocity))
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundColor(Color(white: 0.74))
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Open color selector")
+                                .popover(isPresented: $showPressedColorPopover, arrowEdge: .bottom) {
+                                    ledColorPopover(
+                                        title: engine.selectedIndices.count > 1 ? "Pressed LED Color (Batch)" : "Pressed LED Color",
+                                        current: engine.controls[engine.selectedIndex].activeVelocity,
+                                        isPresented: $showPressedColorPopover,
+                                        apply: applyPressedVelocity
+                                    )
+                                }
                             }
                             Slider(
                                 value: Binding(
@@ -19446,14 +20868,14 @@ struct ContentView: View {
                                 in: 0...127,
                                 step: 1
                             )
-                            .tint(Color(red: 0.85, green: 0.35, blue: 0.30))
+                            .tint(Color.red)
                         }
 
                         // 13 Hardware Colors
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("QUICK COLOR PALETTE:")
-                                .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                                .foregroundColor(Color(white: 0.65))
+                            Text("Quick Color Palette:")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .foregroundColor(Color(white: 0.76))
                             HStack(spacing: 4) {
                                 let quickColors: [UInt8] = [0, 3, 33, 41, 57, 61, 67, 72, 74, 78, 83, 87, 96]
                                 ForEach(quickColors, id: \.self) { vel in
@@ -19464,7 +20886,6 @@ struct ContentView: View {
                                             Circle()
                                                 .stroke(Color.white, lineWidth: engine.controls[engine.selectedIndex].activeVelocity == vel ? 2.0 : 0)
                                         )
-                                        .shadow(color: engine.controls[engine.selectedIndex].activeVelocity == vel ? ledColor(vel) : .clear, radius: 3)
                                         .onTapGesture {
                                             let targets = engine.selectedIndices.count > 1 ? engine.selectedIndices : [engine.selectedIndex]
                                             for idx in targets where engine.controls[idx].hasLED {
@@ -19480,14 +20901,14 @@ struct ContentView: View {
 
                         // Large Fill Buttons
                         HStack(spacing: 5) {
-                            Button("FILL 8x4") { engine.setZoneLEDs(range: 0..<32, velocity: selectedControl.idleVelocity) }
-                            Button("FILL 1x8") { engine.setZoneLEDs(range: 32..<40, velocity: selectedControl.idleVelocity) }
-                            Button("FILL 3x3") { engine.setZoneLEDs(range: 40..<49, velocity: selectedControl.idleVelocity) }
-                            Button("ALL 49") { engine.setZoneLEDs(range: 0..<49, velocity: selectedControl.idleVelocity) }
+                            Button("Fill 8×4") { engine.setZoneLEDs(range: 0..<32, velocity: selectedControl.idleVelocity) }
+                            Button("Fill 1×8") { engine.setZoneLEDs(range: 32..<40, velocity: selectedControl.idleVelocity) }
+                            Button("Fill 3×3") { engine.setZoneLEDs(range: 40..<49, velocity: selectedControl.idleVelocity) }
+                            Button("All 49") { engine.setZoneLEDs(range: 0..<49, velocity: selectedControl.idleVelocity) }
                         }
-                        .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .buttonStyle(.plain)
-                        .foregroundColor(Color(red: 0.96, green: 0.78, blue: 0.35))
+                        .foregroundColor(Color.yellow)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3.5)
                         .background(Color.black.opacity(0.55))
@@ -19497,8 +20918,8 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             // Mode Toggle: MIDI Only vs QWERTY Active
                             HStack {
-                                Text("KEY MODE:")
-                                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                Text("Key Mode:")
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                     .foregroundColor(Color(white: 0.70))
 
                                 Spacer()
@@ -19517,15 +20938,15 @@ struct ContentView: View {
                                 }) {
                                     HStack(spacing: 4) {
                                         Circle()
-                                            .fill(engine.controls[engine.selectedIndex].actionType == .qwerty ? Color(red: 0.98, green: 0.78, blue: 0.25) : Color(white: 0.4))
+                                            .fill(engine.controls[engine.selectedIndex].actionType == .qwerty ? Color.yellow : Color(white: 0.4))
                                             .frame(width: 6, height: 6)
-                                        Text(engine.controls[engine.selectedIndex].actionType == .qwerty ? "QWERTY ACTIVE" : "MIDI PASS-THRU")
-                                            .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                        Text(engine.controls[engine.selectedIndex].actionType == .qwerty ? "QWERTY Active" : "MIDI Pass-Thru")
+                                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                     }
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 3.5)
-                                    .background(engine.controls[engine.selectedIndex].actionType == .qwerty ? Color(red: 0.98, green: 0.78, blue: 0.25).opacity(0.2) : Color.white.opacity(0.08))
-                                    .foregroundColor(engine.controls[engine.selectedIndex].actionType == .qwerty ? Color(red: 0.98, green: 0.78, blue: 0.25) : Color(white: 0.70))
+                                    .background(engine.controls[engine.selectedIndex].actionType == .qwerty ? Color.yellow.opacity(0.2) : Color.white.opacity(0.08))
+                                    .foregroundColor(engine.controls[engine.selectedIndex].actionType == .qwerty ? Color.yellow : Color(white: 0.70))
                                     .clipShape(RoundedRectangle(cornerRadius: 4))
                                 }
                                 .buttonStyle(.plain)
@@ -19537,27 +20958,27 @@ struct ContentView: View {
 
                                 // Key Picker & Live Test
                                 HStack(spacing: 5) {
-                                    Text("KEY:")
-                                        .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                    Text("Key:")
+                                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                         .foregroundColor(Color(white: 0.70))
 
                                     // Quick Pick Menu
                                     Menu {
-                                        Section("COMMON KEYS") {
+                                        Section("Common Keys") {
                                             ForEach(["space", "return", "escape", "tab", "delete", "up", "down", "left", "right"], id: \.self) { k in
                                                 Button(k.uppercased()) {
                                                     setQwertyKeyForSelection(k)
                                                 }
                                             }
                                         }
-                                        Section("FUNCTION KEYS (F1–F24)") {
+                                        Section("Function Keys (F1–f24)") {
                                             ForEach((1...24).map { "f\($0)" }, id: \.self) { k in
                                                 Button(k.uppercased()) {
                                                     setQwertyKeyForSelection(k)
                                                 }
                                             }
                                         }
-                                        Section("LETTERS (A–Z)") {
+                                        Section("Letters (A–z)") {
                                             ForEach(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"], id: \.self) { k in
                                                 Button(k.uppercased()) {
                                                     setQwertyKeyForSelection(k)
@@ -19567,10 +20988,10 @@ struct ContentView: View {
                                     } label: {
                                         HStack(spacing: 3) {
                                             Text(curKey.uppercased())
-                                                .font(.system(size: 11, weight: .heavy, design: .monospaced))
-                                                .foregroundColor(Color(red: 0.98, green: 0.78, blue: 0.25))
+                                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                                .foregroundColor(Color.yellow)
                                             Image(systemName: "chevron.up.chevron.down")
-                                                .font(.system(size: 8))
+                                                .font(.system(size: 11))
                                                 .foregroundColor(Color(white: 0.7))
                                         }
                                         .padding(.horizontal, 6)
@@ -19578,7 +20999,9 @@ struct ContentView: View {
                                         .background(Color.black.opacity(0.65))
                                         .clipShape(RoundedRectangle(cornerRadius: 4))
                                     }
-                                    .menuStyle(.borderlessButton)
+                                    .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
 
                                     // Custom input field
                                     TextField("Key", text: Binding(
@@ -19588,7 +21011,7 @@ struct ContentView: View {
                                             setQwertyKeyForSelection(clean)
                                         }
                                     ))
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                                     .textFieldStyle(.plain)
                                     .frame(width: 48)
                                     .padding(.horizontal, 5)
@@ -19606,9 +21029,9 @@ struct ContentView: View {
                                     }) {
                                         HStack(spacing: 3) {
                                             Image(systemName: "play.fill")
-                                                .font(.system(size: 8))
-                                            Text("TEST")
-                                                .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                                .font(.system(size: 11))
+                                            Text("Test")
+                                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                         }
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 3)
@@ -19621,48 +21044,48 @@ struct ContentView: View {
 
                                 // Modifiers Row
                                 HStack(spacing: 4) {
-                                    Text("MODS:")
-                                        .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
+                                    Text("Mods:")
+                                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                         .foregroundColor(Color(white: 0.70))
                                     Button(action: { toggleQwertyModifierForSelection { $0.cmd.toggle() } }) {
-                                        Text("⌘ CMD")
-                                            .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                        Text("⌘ Cmd")
+                                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 2.5)
-                                            .background(curStep.cmd ? Color(red: 0.98, green: 0.78, blue: 0.25) : Color.white.opacity(0.08))
+                                            .background(curStep.cmd ? Color.yellow : Color.white.opacity(0.08))
                                             .foregroundColor(curStep.cmd ? .black : Color(white: 0.80))
                                             .clipShape(RoundedRectangle(cornerRadius: 3.5))
                                     }
                                     .buttonStyle(.plain)
 
                                     Button(action: { toggleQwertyModifierForSelection { $0.shift.toggle() } }) {
-                                        Text("⇧ SHIFT")
-                                            .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                        Text("⇧ Shift")
+                                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 2.5)
-                                            .background(curStep.shift ? Color(red: 0.98, green: 0.78, blue: 0.25) : Color.white.opacity(0.08))
+                                            .background(curStep.shift ? Color.yellow : Color.white.opacity(0.08))
                                             .foregroundColor(curStep.shift ? .black : Color(white: 0.80))
                                             .clipShape(RoundedRectangle(cornerRadius: 3.5))
                                     }
                                     .buttonStyle(.plain)
 
                                     Button(action: { toggleQwertyModifierForSelection { $0.alt.toggle() } }) {
-                                        Text("⌥ OPT")
-                                            .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                        Text("⌥ Opt")
+                                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 2.5)
-                                            .background(curStep.alt ? Color(red: 0.98, green: 0.78, blue: 0.25) : Color.white.opacity(0.08))
+                                            .background(curStep.alt ? Color.yellow : Color.white.opacity(0.08))
                                             .foregroundColor(curStep.alt ? .black : Color(white: 0.80))
                                             .clipShape(RoundedRectangle(cornerRadius: 3.5))
                                     }
                                     .buttonStyle(.plain)
 
                                     Button(action: { toggleQwertyModifierForSelection { $0.ctrl.toggle() } }) {
-                                        Text("⌃ CTRL")
-                                            .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                        Text("⌃ Ctrl")
+                                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 2.5)
-                                            .background(curStep.ctrl ? Color(red: 0.98, green: 0.78, blue: 0.25) : Color.white.opacity(0.08))
+                                            .background(curStep.ctrl ? Color.yellow : Color.white.opacity(0.08))
                                             .foregroundColor(curStep.ctrl ? .black : Color(white: 0.80))
                                             .clipShape(RoundedRectangle(cornerRadius: 3.5))
                                     }
@@ -19671,9 +21094,9 @@ struct ContentView: View {
 
                                 // Quick Shortcut Templates Row
                                 HStack(spacing: 4) {
-                                    Button("SPACE") { setQwertyKeyForSelection("space") }
-                                    Button("RETURN") { setQwertyKeyForSelection("return") }
-                                    Button("ESC") { setQwertyKeyForSelection("escape") }
+                                    Button("Space") { setQwertyKeyForSelection("space") }
+                                    Button("Return") { setQwertyKeyForSelection("return") }
+                                    Button("Esc") { setQwertyKeyForSelection("escape") }
                                     Button("⌘C") {
                                         setQwertyKeyForSelection("c")
                                         toggleQwertyModifierForSelection { $0.cmd = true }
@@ -19687,16 +21110,16 @@ struct ContentView: View {
                                         toggleQwertyModifierForSelection { $0.cmd = true }
                                     }
                                 }
-                                .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .buttonStyle(.plain)
-                                .foregroundColor(Color(red: 0.98, green: 0.78, blue: 0.25))
+                                .foregroundColor(Color.yellow)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 3)
                                 .background(Color.black.opacity(0.55))
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                             } else {
                                 Text("Key acts as standard physical MIDI Note On / Off message.")
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
                                     .foregroundColor(Color(white: 0.70))
                                     .padding(.vertical, 6)
                             }
@@ -19706,9 +21129,9 @@ struct ContentView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                     }
                 } else {
-                    Text("ANALOG CC VALUE: \(selectedControl.liveValue)")
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(red: 0.96, green: 0.78, blue: 0.35))
+                    Text("Analog CC Value: \(selectedControl.liveValue)")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
+                        .foregroundColor(Color.yellow)
                         .padding(.vertical, 10)
                 }
 
@@ -19716,13 +21139,13 @@ struct ContentView: View {
 
                 // RX Stream Telemetry
                 HStack {
-                    Text("RX STREAM:")
-                        .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                    Text("RX Stream:")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .foregroundColor(Color(white: 0.80))
                         .lineLimit(1)
                     Spacer()
                     Text(engine.lastStreamMessage)
-                        .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .foregroundColor(engine.currentTheme.accentPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
@@ -19747,50 +21170,39 @@ struct ContentView: View {
     // ------------------------------------------------------------------------
     private var section3KeypadAndMascot: some View {
         VStack(spacing: 6) {
-            // Interactive Official Mascot (bitchboy.png) with Speech Bubble
-            VStack(spacing: 3) {
-                // Speech Bubble Clearance Zone (Dedicated clearance above mascot so it never clips knobs)
-                ZStack(alignment: .bottom) {
-                    if engine.mascotSpeechVisible {
-                        HStack(spacing: 4) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 8, weight: .bold))
-                            Text(engine.mascotSpeech)
-                                .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                                .multilineTextAlignment(.center)
-                                .lineLimit(2)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(Color(red: 0.05, green: 0.08, blue: 0.10).opacity(0.95))
-                        .foregroundColor(engine.currentTheme.accentPrimary)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(engine.currentTheme.accentPrimary.opacity(0.8), lineWidth: 1)
-                        )
-                        .shadow(color: engine.currentTheme.accentPrimary.opacity(0.35), radius: 4)
-                        .transition(.scale(scale: 0.9).combined(with: .opacity))
-                    }
-                }
-                .frame(width: 226, height: engine.mascotSpeechVisible ? 24 : 0)
-
-                BitchBoyOfficialMascotView(auraColor: engine.currentTheme.accentPrimary) {
-                    engine.triggerMascotTap()
-                }
-                .scaleEffect(engine.mascotScale)
-                .animation(.spring(response: 0.25, dampingFraction: 0.5), value: engine.mascotScale)
+            // Interactive mascot. The speech bubble is an overlay, so showing it never changes layout height.
+            BitchBoyOfficialMascotView(auraColor: engine.currentTheme.accentPrimary) {
+                engine.triggerMascotTap()
             }
+            .scaleEffect(engine.mascotScale)
+            .animation(.spring(response: 0.25, dampingFraction: 0.5), value: engine.mascotScale)
+            .overlay(alignment: .top) {
+                if engine.mascotSpeechVisible {
+                    Text(engine.mascotSpeech.displayTitle)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color(white: 0.95))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color(white: 0.16), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+                        .frame(maxWidth: 216)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: engine.mascotSpeechVisible)
 
             HStack(spacing: 5) {
-                Text("3. 3X3 KEYPAD")
-                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                Text("3×3 Keypad")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(engine.currentTheme.headerText)
                     .lineLimit(1)
 
-                Text("9 KEYS")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(Color.white.opacity(0.55))
+                Text("9 Keys")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(Color.white.opacity(0.70))
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
                     .background(Color.white.opacity(0.06))
@@ -19799,19 +21211,19 @@ struct ContentView: View {
                 Spacer(minLength: 4)
 
                 if engine.detachedModules.contains(.keypad3x3) {
-                    Text("POPPED OUT")
-                        .font(.system(size: 7, weight: .heavy, design: .monospaced))
-                        .foregroundColor(Color.cyan)
+                    Text("Popped Out")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundColor(Color(white: 0.6))
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(Color.cyan.opacity(0.15))
+                        .background(Color.white.opacity(0.07))
                         .clipShape(Capsule())
                 }
                 Button(action: {
                     engine.popOutModuleToWindow(.keypad3x3)
                 }) {
                     Image(systemName: "macwindow.badge.plus")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(engine.currentTheme.accentPrimary)
                         .frame(width: 28, height: 22)
                         .background(Color.white.opacity(0.12))
@@ -19829,10 +21241,10 @@ struct ContentView: View {
                     HStack(spacing: 7) {
                         ForEach(0..<3, id: \.self) { c in
                             let idx = 40 + r * 3 + c
-                            HardwareKeyCap(
+                            LiveLEDKeyCap(
+                                cell: engine.ledDisplay.cell(idx),
                                 item: engine.controls[idx],
                                 isSelected: engine.selectedIndices.contains(idx) || engine.selectedIndex == idx,
-                                color: ledColor(engine.controls[idx].currentLED),
                                 sectionBorder: engine.currentTheme.sectionOutline,
                                 keyWidth: 58,
                                 keyHeight: 44,
@@ -19842,7 +21254,6 @@ struct ContentView: View {
                                     engine.handleKeyPressWithModifiers(index: idx, isShiftDown: isShift)
                                 }
                             )
-                            .equatable()
                             .contextMenu { controlContextMenu(for: idx) }
                         }
                     }
@@ -19850,7 +21261,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Color(red: 0.08, green: 0.04, blue: 0.04).opacity(0.8))
+            .background(Color(white: 0.05).opacity(0.8))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(engine.currentTheme.sectionOutline.opacity(0.85), lineWidth: 1.2)
@@ -19864,10 +21275,10 @@ struct ContentView: View {
                             .fill(Color.black)
                         VStack(spacing: 5) {
                             Image(systemName: "poweroff")
-                                .font(.system(size: 18, weight: .bold))
+                                .font(.system(size: 17, weight: .semibold))
                                 .foregroundColor(Color.white.opacity(0.22))
-                            Text("KEYPAD // BLACKOUT")
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            Text("Keypad · Blackout")
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
                                 .foregroundColor(Color.white.opacity(0.30))
                         }
                     }
@@ -19880,20 +21291,20 @@ struct ContentView: View {
             // Footer branding
             VStack(spacing: 2) {
                 HStack(spacing: 4) {
-                    Text("CE")
-                        .font(.system(size: 8.0, weight: .heavy, design: .monospaced))
+                    Text("Ce")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     Image(systemName: "trash.fill")
-                        .font(.system(size: 7.5, weight: .bold))
+                        .font(.system(size: 11, weight: .semibold))
                     Text("•")
-                        .font(.system(size: 8.0))
+                        .font(.system(size: 11))
                     Text("BitchBoy")
-                        .font(.system(size: 8.0, weight: .heavy, design: .monospaced))
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                 }
-                .foregroundColor(Color(white: 0.65))
+                .foregroundColor(Color(white: 0.76))
 
-                Text("BLOCK SYSTEM HARDWARE")
-                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                    .foregroundColor(Color(white: 0.50))
+                Text("Block System Hardware")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundColor(Color(white: 0.66))
             }
             .padding(.top, 4)
         }
@@ -19930,7 +21341,7 @@ struct BitchBoyNativeApp: App {
                       - Interactive CLI for instant MIDI, OSC & Panic command injection
                       - Real-time network interface telemetry & throughput meters
                     • Modular Expansion Bays & Wing Racks
-                    • Custom Sound & Theme Studio (featuring Prism Rainbow 🌈)
+                    • Custom Sound & Theme Studio
                     • High-Speed MIDI, OSC & CGEvent QWERTY Injection
                     • Direct LED Velocity Control & Slot Memory Banks
                     """
@@ -20024,7 +21435,7 @@ struct BitchBoyNativeApp: App {
             CommandGroup(replacing: .saveItem) {
                 Button("Save Preset Slot to Internal Memory") {
                     engine.saveCurrentSlot()
-                    engine.log("💾 Preset saved to internal memory.")
+                    engine.log("Preset saved to internal memory.")
                 }
                 .keyboardShortcut("s", modifiers: [.command])
 
@@ -20045,7 +21456,7 @@ struct BitchBoyNativeApp: App {
 
                 Divider()
 
-                Button("🚨 Panic Blackout (Kill All LEDs)") {
+                Button("Panic Blackout (Kill All LEDs)") {
                     engine.blackoutPanic()
                 }
                 .keyboardShortcut("k", modifiers: [.command])
@@ -20108,7 +21519,7 @@ struct BitchBoyNativeApp: App {
 
                 Divider()
 
-                Button("✨ Rainbow Refresh Wave") {
+                Button("Rainbow Refresh Wave") {
                     engine.runRainbowWaveRefresh()
                 }
                 .keyboardShortcut("r", modifiers: [.command])
@@ -20134,7 +21545,7 @@ struct BitchBoyNativeApp: App {
                     if !engine.customThemes.isEmpty {
                         Divider()
                         ForEach(engine.customThemes) { customTh in
-                            Button("★ " + customTh.name) {
+                            Button(customTh.name) {
                                 engine.applyCustomTheme(customTh)
                             }
                         }
@@ -20185,7 +21596,7 @@ struct BitchBoyNativeApp: App {
 
                 Divider()
 
-                Button("↙ Dock All Floating Windows Back to Console") {
+                Button("Dock All Floating Windows Back to Console") {
                     engine.dockAllModules()
                 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
@@ -20290,7 +21701,7 @@ struct BitchBoyNativeApp: App {
 
                 Divider()
 
-                Button("⏹ Stop FX & Restore Preset LEDs") {
+                Button("Stop FX & Restore Preset LEDs") {
                     engine.stopCustomEffect()
                     engine.applyFXMode(.staticFX)
                 }
@@ -20310,14 +21721,14 @@ struct BitchBoyNativeApp: App {
                 }
                 .keyboardShortcut("0", modifiers: [.command])
 
-                Button("↙ Dock All Popped-Out Modules") {
+                Button("Dock All Popped-Out Modules") {
                     engine.dockAllModules()
                 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
             }
         }
         MenuBarExtra {
-            Text(engine.isConnected ? "ONLINE: \(engine.deviceName)" : "OFFLINE // UNPLUGGED")
+            Text(engine.isConnected ? "Online: \(engine.deviceName)" : "Offline · Unplugged")
             Divider()
             if engine.updateAvailable, let rel = engine.latestRelease {
                 Button("★ Update Available (\(rel.tagName))...") {
@@ -20332,11 +21743,11 @@ struct BitchBoyNativeApp: App {
                 engine.popOutModuleToWindow(.terminal)
             }
             Divider()
-            Button(engine.isWindowAlwaysOnTop ? "📌 Unpin Always On Top" : "📌 Pin Window Always On Top") {
+            Button(engine.isWindowAlwaysOnTop ? "Unpin Always On Top" : "Pin Window Always On Top") {
                 engine.toggleWindowAlwaysOnTop()
             }
-            Button("✨ Trigger Rainbow Refresh") { engine.runRainbowWaveRefresh() }
-            Button("🚨 Panic Blackout") { engine.blackoutPanic() }
+            Button("Trigger Rainbow Refresh") { engine.runRainbowWaveRefresh() }
+            Button("Panic Blackout") { engine.blackoutPanic() }
             Divider()
             Menu("Load Preset Slot") {
                 ForEach(0..<engine.slots.count, id: \.self) { idx in
