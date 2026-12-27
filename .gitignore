@@ -17,8 +17,11 @@ DerivedData/
 !default.perspectivev3
 .agents/
 .gemini/
-BB/
+BB/*
 !BB/BitchBoyApp.swift
+!BB/Assets.xcassets/
+BB/Assets.xcassets/*
+!BB/Assets.xcassets/SquirrelLogo.imageset/
 BB.xcodeproj/
 
 # Claude Code local settings: "Yes, and don't ask again" saves approved
